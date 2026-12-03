@@ -10,7 +10,8 @@
     "check": "svelte-kit sync && svelte-check --no-tsconfig --ignore \"src/lib/vendor\" --compiler-warnings \"a11y_click_events_have_key_events:ignore,a11y_no_static_element_interactions:ignore,a11y_no_noninteractive_element_interactions:ignore,a11y_no_noninteractive_tabindex:ignore,a11y_label_has_associated_control:ignore,a11y_interactive_supports_focus:ignore\"",
     "check:watch": "svelte-kit sync && svelte-check --no-tsconfig --ignore \"src/lib/vendor\" --compiler-warnings \"a11y_click_events_have_key_events:ignore,a11y_no_static_element_interactions:ignore,a11y_no_noninteractive_element_interactions:ignore,a11y_no_noninteractive_tabindex:ignore,a11y_label_has_associated_control:ignore,a11y_interactive_supports_focus:ignore\" --watch",
     "clean": "rm -rf dist .svelte-kit",
-    "generate:flatbuffers": "flatc --ts -o ../core/generated/ts/src ../core/schema/snapshot.fbs"
+    "generate:flatbuffers": "flatc --ts -o ../core/generated/ts/src ../core/schema/snapshot.fbs",
+    "test": "vitest run"
   },
   "dependencies": {
     "@gamescript/shared": "workspace:*",
@@ -35,6 +36,7 @@
     "svelte": "^5.46.1",
     "svelte-check": "^4.3.5",
     "typescript": "^5.9.3",
-    "vite": "^7.3.0"
+    "vite": "^7.3.0",
+    "vitest": "^3.2.4"
   }
 }

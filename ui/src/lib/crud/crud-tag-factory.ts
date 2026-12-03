@@ -70,6 +70,10 @@ export function createTagCategoryCrud<TCategory extends BaseTagCategory>(
   // Helper to delete a category and its column (used by create undo and remove)
   async function deleteCategory(categoryId: number): Promise<void> {
     await db.transaction(async (tx) => {
+      // Already gone (deleted since, e.g. before undoing its creation): nothing to do,
+      // and its column no longer exists
+      if (!(await db.selectById<TCategory>(categoryTable, categoryId, tx))) return;
+
       // 1. Delete all values for this category
       const values = await db.select<BaseTagValue>(
         valueTable,
