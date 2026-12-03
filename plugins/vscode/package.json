@@ -38,6 +38,23 @@
         }
       ]
     },
+    "configuration": {
+      "title": "GameScript",
+      "properties": {
+        "gamescript.mcp.enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Run a local MCP server (127.0.0.1 only, token required) so Claude can read and edit the open GameScript project. Connect with the command \"GameScript: Copy Claude MCP Command\"."
+        },
+        "gamescript.mcp.port": {
+          "type": "number",
+          "default": 47801,
+          "minimum": 1024,
+          "maximum": 65535,
+          "description": "Port for GameScript's MCP server."
+        }
+      }
+    },
     "commands": [
       {
         "command": "gamescript.openEditor",
@@ -63,6 +80,16 @@
       {
         "command": "gamescript.save",
         "title": "Save",
+        "category": "GameScript"
+      },
+      {
+        "command": "gamescript.copyMcpCommand",
+        "title": "Copy Claude MCP Command",
+        "category": "GameScript"
+      },
+      {
+        "command": "gamescript.regenerateMcpToken",
+        "title": "Regenerate Claude MCP Token",
         "category": "GameScript"
       }
     ],
@@ -115,6 +142,7 @@
   },
   "dependencies": {
     "@gamescript/shared": "workspace:*",
+    "@modelcontextprotocol/sdk": "^1.32.2",
     "@vscode/sqlite3": "^5.1.10-vscode",
     "pg": "^8.11.5"
   },

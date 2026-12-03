@@ -585,6 +585,15 @@ class ExtensionBridge {
         this.emit('editUndo');
         break;
 
+      // Requests from the extension's MCP server (answered by $lib/mcp)
+      case 'mcp:listTools':
+        this.emit('mcpRequest', { kind: 'listTools', requestId: message.requestId });
+        break;
+
+      case 'mcp:call':
+        this.emit('mcpRequest', { kind: 'call', requestId: message.requestId, tool: message.tool, args: message.args ?? {} });
+        break;
+
       case 'edit:redo':
         this.emit('editRedo');
         break;
@@ -684,6 +693,11 @@ class ExtensionBridge {
     } else {
       pending.resolve(result);
     }
+  }
+
+  /** Answer a request from the extension's MCP server (see $lib/mcp). */
+  sendMcpResult(requestId: string, result: { ok: true; data: unknown } | { ok: false; error: string }): void {
+    this.postMessage({ type: 'mcp:result', requestId, ...result });
   }
 
   private postMessage(message: OutgoingMessage): void {

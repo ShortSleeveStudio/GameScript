@@ -576,7 +576,8 @@ export type OutgoingMessage =
 	| GoogleSheetsClearSpreadsheetMessage
 	| GoogleSheetsPushMessage
 	| GoogleSheetsPullMessage
-	| OpenExternalMessage;
+	| OpenExternalMessage
+	| McpResultMessage;
 
 // ============================================================================
 // Messages FROM Extension TO UI
@@ -1093,6 +1094,68 @@ export interface EditSaveMessage {
 }
 
 // ============================================================================
+// MCP Messages (Claude via the extension's MCP server <-> UI)
+// ============================================================================
+//
+// The extension hosts an MCP server; tool definitions and their implementations live in
+// the UI (ui/src/lib/mcp), which runs them through the crud layer. The extension only
+// relays: it asks the UI for its tool list and forwards each tool call.
+
+/** JSON Schema for a tool's input (an object schema). */
+export interface McpToolInputSchema {
+	type: 'object';
+	properties?: Record<string, unknown>;
+	required?: string[];
+	additionalProperties?: boolean;
+	[key: string]: unknown;
+}
+
+/** A tool as listed to MCP clients (matches the MCP Tool shape). */
+export interface McpToolDefinition {
+	name: string;
+	title?: string;
+	description: string;
+	inputSchema: McpToolInputSchema;
+	annotations?: {
+		title?: string;
+		readOnlyHint?: boolean;
+		destructiveHint?: boolean;
+		idempotentHint?: boolean;
+		openWorldHint?: boolean;
+	};
+}
+
+/** Extension -> UI: list the tools the UI implements. */
+export interface McpListToolsMessage {
+	type: 'mcp:listTools';
+	requestId: string;
+}
+
+/** Extension -> UI: run one tool. */
+export interface McpCallMessage {
+	type: 'mcp:call';
+	requestId: string;
+	tool: string;
+	args: Record<string, unknown>;
+}
+
+/** UI -> extension: the answer to mcp:listTools or mcp:call. */
+export interface McpResultMessage {
+	type: 'mcp:result';
+	requestId: string;
+	ok: boolean;
+	/** mcp:listTools: McpToolDefinition[]; mcp:call: the tool's result (JSON-serializable) */
+	data?: unknown;
+	/** When ok is false: a message for Claude (e.g. a data rule that refused the change) */
+	error?: string;
+}
+
+/** A request from the extension's MCP server, as the bridge hands it to the UI. */
+export type McpRequest =
+	| { kind: 'listTools'; requestId: string }
+	| { kind: 'call'; requestId: string; tool: string; args: Record<string, unknown> };
+
+// ============================================================================
 // Google Sheets Messages (Extension → UI)
 // ============================================================================
 
@@ -1293,6 +1356,8 @@ export type IncomingMessage =
 	| EditUndoMessage
 	| EditRedoMessage
 	| EditSaveMessage
+	| McpListToolsMessage
+	| McpCallMessage
 	| GoogleSheetsSetCredentialsResultMessage
 	| GoogleSheetsGetCredentialsResultMessage
 	| GoogleSheetsSignInResultMessage
@@ -1344,6 +1409,8 @@ export interface BridgeEvents {
 	editUndo: () => void;
 	editRedo: () => void;
 	editSave: () => void;
+	/** A request from the extension's MCP server (answer with bridge.sendMcpResult) */
+	mcpRequest: (request: McpRequest) => void;
 	/** Google Sheets authentication state changed */
 	googleSheetsAuthChanged: (authenticated: boolean, email?: string) => void;
 	/** Google Sheets selected spreadsheet changed */

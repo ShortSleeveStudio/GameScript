@@ -176,6 +176,7 @@ import { dbConnected, initConnectionStores, tryAutoReconnect } from './connectio
 import { initThemeStore } from './theme.js';
 import { initRegistryStore } from './registry.js';
 import { initFocusStore } from './focus.js';
+import { initMcp } from '$lib/mcp/index.js';
 import { initGoogleSheetsStore } from './google-sheets.js';
 
 /**
@@ -199,6 +200,8 @@ export function initStores(): void {
   initRegistryStore();
   initFocusStore();
   void initGoogleSheetsStore();
+  // Answer the extension's MCP server (Claude's tools run through crud)
+  initMcp();
 
   // Wire up db with connection store (breaks circular import)
   db.setConnectionStore(dbConnected);

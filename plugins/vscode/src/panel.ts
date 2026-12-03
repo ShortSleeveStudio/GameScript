@@ -6,13 +6,14 @@
  */
 
 import * as vscode from 'vscode';
-import type { OutgoingMessage, IncomingMessage } from '@gamescript/shared' with { 'resolution-mode': 'import' };
+import type { OutgoingMessage, IncomingMessage, McpResultMessage } from '@gamescript/shared' with { 'resolution-mode': 'import' };
 import { DatabaseManager } from './database.js';
 import { MessageMediator } from './handlers/message-mediator.js';
 import { DbHandlers } from './handlers/db/index.js';
 import { CodeHandlers } from './handlers/code/index.js';
 import { createDialogHandlers } from './handlers/dialog.js';
 import { createFileHandlers } from './handlers/file.js';
+import { webviewRpc } from './mcp/webview-rpc.js';
 import { createNotificationHandlers } from './handlers/notification.js';
 import { createEditorHandlers } from './handlers/editor.js';
 import { createGoogleSheetsHandlers } from './handlers/google-sheets.js';
@@ -168,6 +169,11 @@ export class GameScriptPanel {
     this._mediator.registerMany(createNotificationHandlers());
     this._mediator.registerMany(createEditorHandlers());
     this._mediator.registerMany(createGoogleSheetsHandlers(context.secrets, postMessage));
+
+    // Answers to the MCP server's requests (see src/mcp/webview-rpc.ts)
+    this._mediator.register('mcp:result', (msg) => {
+      webviewRpc.handleResult(msg as McpResultMessage);
+    });
 
     // Register snapshot watcher handler
     this._mediator.register('snapshot:watchFolder', (msg) => {
@@ -447,6 +453,7 @@ export class GameScriptPanel {
 
   public dispose() {
     GameScriptPanel._instance = undefined;
+    webviewRpc.failAll('The GameScript panel was closed.');
 
     vscode.commands.executeCommand('setContext', 'gamescriptPanelFocused', false).then(undefined, (err) => {
       console.error('[Panel] Failed to clear gamescriptPanelFocused context on dispose:', err);
