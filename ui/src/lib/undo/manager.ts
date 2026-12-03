@@ -21,12 +21,17 @@
 
 import { writable, derived, get, type Writable, type Readable } from 'svelte/store';
 import { Undoable } from './undoable.js';
-import { dbConnected } from '$lib/stores/connection.js';
+import { dbConnected, connectionEpoch } from '$lib/stores/connection.js';
 import { notifyInfo, notifyWarning } from '$lib/stores/notifications.js';
 
 // ============================================================================
 // Helpers
 // ============================================================================
+
+/** A data rule from the crud layer refused the step (see @gamescript/shared rules). */
+function isDataRuleError(error: unknown): boolean {
+  return error instanceof Error && error.name === 'DataRuleError';
+}
 
 /**
  * Check if an error indicates a conflict (data modified by another user).
@@ -223,7 +228,10 @@ export async function undo(): Promise<boolean> {
     }));
 
     const message = error instanceof Error ? error.message : 'Unknown error';
-    if (isConflictError(error)) {
+    if (isDataRuleError(error)) {
+      // The data changed since (e.g. a referenced actor was deleted), so this step would break a rule
+      notifyWarning(`Cannot undo "${undoable.description}"`, message);
+    } else if (isConflictError(error)) {
       notifyInfo(`Cannot undo "${undoable.description}" - data was modified by another user`);
     } else {
       notifyWarning('Undo failed', message);
@@ -292,7 +300,10 @@ export async function redo(): Promise<boolean> {
     }));
 
     const message = error instanceof Error ? error.message : 'Unknown error';
-    if (isConflictError(error)) {
+    if (isDataRuleError(error)) {
+      // The data changed since (e.g. a referenced actor was deleted), so this step would break a rule
+      notifyWarning(`Cannot redo "${undoable.description}"`, message);
+    } else if (isConflictError(error)) {
       notifyInfo(`Cannot redo "${undoable.description}" - data was modified by another user`);
     } else {
       notifyWarning('Redo failed', message);
@@ -328,3 +339,14 @@ export function getUndoHistory(): Undoable[] {
 export function getRedoHistory(): Undoable[] {
   return get(state).redoStack.slice().reverse(); // Most recent first
 }
+
+// ============================================================================
+// Connection lifecycle
+// ============================================================================
+
+// Undo steps replay writes by row id, so they are only valid for the database they were
+// recorded against. Drop the history whenever a connection opens or closes, so Ctrl+Z
+// after switching databases cannot write into the wrong one.
+connectionEpoch.subscribe((epoch) => {
+  if (epoch > 0) clearHistory();
+});

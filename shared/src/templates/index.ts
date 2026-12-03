@@ -71,6 +71,44 @@ export function getMethodNameForTemplate(
 }
 
 /**
+ * Rewrite a method's code so it belongs to a different node (used when pasting nodes).
+ *
+ * Replaces the method name and the node id in the registration attribute or macro:
+ * - Unity: `[NodeCondition(12)]` and `Node_12_Condition`
+ * - Godot: `cond_12`
+ * - Unreal: `NODE_CONDITION(12)` and `__NodeCondition_12_Impl`
+ *
+ * Other text, including references to other nodes, is left alone.
+ */
+export function retargetMethodCode(
+    code: string,
+    fromNodeId: number,
+    toNodeId: number,
+    methodType: MethodType,
+    template: CodeTemplateType
+): string {
+    const fromName = getMethodNameForTemplate(fromNodeId, methodType, template);
+    const toName = getMethodNameForTemplate(toNodeId, methodType, template);
+    // Method names are [A-Za-z0-9_] only, so they need no escaping
+    let result = code.replace(new RegExp(`(?<![A-Za-z0-9_])${fromName}(?![A-Za-z0-9_])`, 'g'), toName);
+
+    const isCondition = methodType === METHOD_TYPE_CONDITION;
+    let registration: string | null = null;
+    if (template === 'unreal') {
+        registration = isCondition ? 'NODE_CONDITION' : 'NODE_ACTION';
+    } else if (template !== 'godot') {
+        registration = isCondition ? 'NodeCondition' : 'NodeAction';
+    }
+    if (registration) {
+        result = result.replace(
+            new RegExp(`(\\b${registration}\\s*\\(\\s*)${fromNodeId}(?![0-9])`, 'g'),
+            `$1${toNodeId}`
+        );
+    }
+    return result;
+}
+
+/**
  * Get the file extension for a template type.
  */
 export function getFileExtension(template: CodeTemplateType): string {

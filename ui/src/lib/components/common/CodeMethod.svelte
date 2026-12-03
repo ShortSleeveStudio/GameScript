@@ -103,14 +103,8 @@
     async function handleEnable(): Promise<void> {
         isPending = true;
         try {
-            await codeMethods.enableMethod({
-                node: rowView.data,
-                conversationId,
-                methodName,
-                methodType,
-                codeTemplate,
-                undoDescription: `${undoText} enabled`,
-            });
+            // Crud derives the method name, file and template from the node
+            await codeMethods.enableMethodForNode(rowView.id, methodType, `${undoText} enabled`);
         } catch (error) {
             toastError('Failed to create method', error);
         } finally {
@@ -121,32 +115,11 @@
     async function handleDisable(): Promise<void> {
         isPending = true;
         try {
-            // Capture the current method code for undo (including attributes)
-            let capturedCode = '';
-            try {
-                const methodResult = await bridge.getMethodBody(conversationId, methodName, codeTemplate);
-                // Use fullText which includes the attribute, not just the body
-                capturedCode = methodResult.fullText || methodResult.body || '';
-            } catch {
-                // Method might not exist yet, that's ok
-            }
-
-            // Show confirmation dialog and delete if accepted
-            const result = await bridge.deleteMethod(conversationId, methodName, codeTemplate);
-
-            if (result.accepted) {
-                // User accepted deletion - update database with undo support
-                await codeMethods.disableMethod({
-                    node: rowView.data,
-                    conversationId,
-                    methodName,
-                    methodType,
-                    codeTemplate,
-                    capturedCode,
-                    undoDescription: `${undoText} disabled`,
-                });
-            }
-            // If rejected, nothing changes - hasMethod stays true
+            // Crud shows the IDE delete preview, deletes the code if accepted, and clears the flag
+            await codeMethods.disableMethodForNode(rowView.id, methodType, {
+                confirm: true,
+                undoDescription: `${undoText} disabled`,
+            });
         } catch (error) {
             toastError('Failed to delete method', error);
         } finally {

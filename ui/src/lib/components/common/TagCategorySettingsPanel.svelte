@@ -49,7 +49,7 @@
 
     async function handleAddTagCategory() {
         try {
-            await crud.create('New Tag Category');
+            await crud.create();
             toastSuccess('Tag category created');
         } catch (error) {
             toastError('Failed to create tag category', error);
@@ -68,7 +68,8 @@
 
     async function handleDeleteTagCategory(payload: { rowView: IDbRowView<BaseTagCategory> }) {
         try {
-            await crud.remove(payload.rowView.id);
+            // The list asked the user to confirm
+            await crud.remove(payload.rowView.id, { confirmed: true });
             toastSuccess('Tag category deleted');
         } catch (error) {
             toastError('Failed to delete tag category', error);

@@ -36,6 +36,8 @@
     deleteModalText?: string;
     showType?: boolean;
     typeOptions?: TypeOption[];
+    /** Rows whose type cannot change, with the reason (row id -> reason) */
+    typeLockReasons?: ReadonlyMap<number, string>;
     isConnected?: boolean;
     selectable?: boolean;
     selectedId?: number | null;
@@ -64,6 +66,7 @@
     deleteModalText = 'Are you sure you want to delete "{name}"?',
     showType = false,
     typeOptions = [],
+    typeLockReasons = undefined,
     isConnected = false,
     selectable = false,
     selectedId = null,
@@ -148,6 +151,7 @@
           {selectable}
           selected={rowView.id === selectedId}
           typeOptions={dropdownTypeOptions}
+          typeLockedReason={typeLockReasons?.get(rowView.id)}
           onrename={handleRename}
           ontypeChange={handleTypeChange}
           ondelete={confirmDelete}

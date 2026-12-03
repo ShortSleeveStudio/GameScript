@@ -23,4 +23,5 @@ export const getById = crud.getById;
 export const create = crud.create;
 export const updateMany = crud.updateMany;
 export const updateOne = crud.updateOne;
+export const getRemovalImpact = crud.getRemovalImpact;
 export const remove = crud.remove;

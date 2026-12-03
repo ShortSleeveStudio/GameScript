@@ -61,28 +61,14 @@
         EDGE_TYPES,
         GRAPH_CONTEXT,
         type GraphContext,
-        TAG_WIDTH,
-        TAG_HEIGHT,
-        NODE_DIMENSIONS,
         type NodeTypeName,
         type GraphNode,
         type GraphEdge,
     } from './utils/types.js';
     import { createUpdateNodeInternals } from './utils/node-internals.js';
 
-    // ELK layout engine
-    import ELK from 'elkjs/lib/elk.bundled.js';
-    import type {
-        ElkNode,
-        ElkExtendedEdge,
-        ElkPort,
-        ElkLabel,
-    } from 'elkjs/lib/elk-api';
-
-    // Extended ELK node with our data
-    interface CustomElkNode extends ElkNode {
-        data?: NodeData;
-    }
+    // Auto-layout (shared with crud)
+    import { computeAutoLayout } from '$lib/utils/graph-layout.js';
 
     // Stores and focus
     import {
@@ -98,12 +84,10 @@
     } from '$lib/stores/focus.js';
 
     // CRUD operations
-    import { nodes as nodescrud, edges as edgescrud, conversations, createCopyData, pasteCopyData, common, deleteGraphSelection } from '$lib/crud';
+    import { nodes as nodescrud, edges as edgescrud, conversations, createCopyData, pasteCopyData, common, deleteGraphSelection, setConversationLaidOutByView } from '$lib/crud';
 
     // Tables
     import { actorsTable } from '$lib/tables/actors.js';
-    import { codeTemplateTableView, getCodeTemplate } from '$lib/tables';
-    import type { CodeTemplateType } from '@gamescript/shared';
 
     // Notifications
     import { toastError } from '$lib/stores/notifications.js';
@@ -164,7 +148,6 @@
     // ============================================================================
 
     const NEW_NODE_SPACING: number = 350;
-    const SHADOW_NODE_SUFFIX: string = '_';
     const MIN_ZOOM: number = 0.1;
     const DEFAULT_VIEWPORT: Viewport = { x: 0, y: 0, zoom: 1 };
     const DEFAULT_EDGE_TYPE: string = EDGE_TYPES.DEFAULT;
@@ -187,9 +170,6 @@
     const VIEW_MENU_VERTICAL = 'vertical';
     const VIEW_MENU_CLEAR_SELECTION = 'clear-selection';
     const VIEW_MENU_DELETE_SELECTION = 'delete-selection';
-
-    // ELK layout engine instance
-    const elk = new ELK();
 
     // SvelteFlow hooks - initialized in onMount after SvelteFlowProvider is ready
     let updateNodeInternals: ((ids: string | string[]) => Promise<void>) | undefined;
@@ -231,6 +211,12 @@
     let focusedRowView = $state<IDbRowView<Conversation> | undefined>(undefined);
     // Derive focusedConversationId from focusedRowView - single source of truth
     let focusedConversationId = $derived(focusedRowView?.id ?? undefined);
+
+    // This Graph lays out the conversation it shows; crud skips it to avoid doing it twice
+    $effect(() => {
+        setConversationLaidOutByView(focusedConversationId ?? null);
+        return () => setConversationLaidOutByView(null);
+    });
     // Track in-flight load to handle race conditions explicitly
     let loadingConversationId: number | undefined = undefined;
 
@@ -256,8 +242,6 @@
     }));
 
     // Code template for file operations
-    let codeTemplateView = $derived(getCodeTemplate(codeTemplateTableView.rows));
-    let codeTemplate: CodeTemplateType = $derived((codeTemplateView?.data.value as CodeTemplateType) ?? 'unity');
 
     // Focused conversation data
     let focusedConversation: Conversation | undefined = $derived(
@@ -449,19 +433,6 @@
         return isVertical ? Position.Top : Position.Left;
     }
 
-    function portIdFromSourceAndTarget(source: string, target: string): string {
-        return source + '.' + target;
-    }
-
-    function addToNodeToPortMap<T>(map: Map<string, T[]>, nodeId: string, port: T): void {
-        let list: T[] | undefined = map.get(nodeId);
-        if (!list) {
-            list = [];
-            map.set(nodeId, list);
-        }
-        list.push(port);
-    }
-
     // ============================================================================
     // Layout Management
     // ============================================================================
@@ -520,150 +491,32 @@
 
         let flowNodes: GraphNode[] = [...nodes];
         if (flowNodes.length === 0) return;
-
-        // Build set of valid node IDs for edge validation
-        const validNodeIds = new Set(flowNodes.map(n => n.id));
-
-        // Filter edges to only include those with valid source and target nodes.
-        // This prevents ELK errors when edges are reconciled before their nodes
-        // (e.g., during undo operations).
-        let flowEdges: GraphEdge[] = [...edges].filter(edge =>
-            validNodeIds.has(edge.source) && validNodeIds.has(edge.target)
-        );
-        let shadowNodes: FlowNode[] = [];
-        let allNodes: FlowNode[] = [...flowNodes];
-
         const isVertical: boolean = focusedRowView.data.is_layout_vertical;
-        const connectedNodeIds: Set<string> = new Set();
-        const elkEdges: ElkExtendedEdge[] = [];
-        const nodeIdToPorts: Map<string, ElkPort[]> = new Map();
-        const sourcePortSide: string = isVertical ? 'SOUTH' : 'EAST';
-        const targetPortSide: string = isVertical ? 'NORTH' : 'WEST';
 
-        for (let i = 0; i < flowEdges.length; i++) {
-            const edge: FlowEdge = flowEdges[i];
-            const isHidden: boolean = edge.type === EDGE_TYPES.HIDDEN;
-
-            connectedNodeIds.add(edge.source);
-            let shadowNodeId: string;
-            if (isHidden) {
-                shadowNodeId = edge.source + '_' + edge.target + SHADOW_NODE_SUFFIX;
-                shadowNodes.push({
-                    id: shadowNodeId,
-                    position: { x: 0, y: 0 },
-                    data: {},
-                    measured: {
-                        width: TAG_WIDTH,
-                        height: TAG_HEIGHT,
-                    },
-                } as FlowNode);
-                connectedNodeIds.add(shadowNodeId);
-            } else {
-                connectedNodeIds.add(edge.target);
-            }
-
-            const sourcePort: string = portIdFromSourceAndTarget(edge.source, edge.target);
-            addToNodeToPortMap(nodeIdToPorts, edge.source, {
-                id: sourcePort,
-                layoutOptions: {
-                    'elk.port.side': sourcePortSide,
-                },
-            } as ElkPort);
-            const edgeTarget: string = isHidden ? shadowNodeId! : edge.target;
-            const targetPort: string = portIdFromSourceAndTarget(edgeTarget, edge.source);
-            addToNodeToPortMap(nodeIdToPorts, edgeTarget, {
-                id: targetPort,
-                layoutOptions: {
-                    'elk.port.side': targetPortSide,
-                },
-            } as ElkPort);
-
-            elkEdges.push({
-                id: edge.id,
-                sources: [sourcePort],
-                targets: [targetPort],
-                labels: [{ text: ' ' }] as ElkLabel[],
-            });
-        }
-        allNodes.push(...shadowNodes);
-
-        const elkNodes: ElkNode[] = [];
-        // Use fixed dimensions for layout - eliminates race conditions with DOM measurement
-        const defaultDimensions = NODE_DIMENSIONS[NODE_TYPES.DIALOGUE];
-        let computedWidth: number = defaultDimensions.width;
-        let computedHeight: number = defaultDimensions.height;
-
-        for (let i = 0; i < allNodes.length; i++) {
-            const node = allNodes[i];
-            const isConnected = connectedNodeIds.has(node.id);
-            node.draggable = !isConnected;
-
-            // Get fixed dimensions based on node type
-            const nodeType = node.type as NodeTypeName;
-            const dimensions = NODE_DIMENSIONS[nodeType] ?? defaultDimensions;
-            const width = isConnected ? dimensions.width : 0;
-            const height = isConnected ? dimensions.height : 0;
-
-            elkNodes.push({
-                id: node.id,
-                width: width,
-                height: height,
-                ports: nodeIdToPorts.get(node.id) ?? [],
-                layoutOptions: {
-                    'elk.portConstraints': 'FIXED_SIDE',
-                },
-            });
-        }
-
-        // Update draggability - create new array to trigger reactivity
-        nodes = flowNodes.map(n => ({ ...n }));
-
-        const graphOptions = {
-            'elk.algorithm': 'layered',
-            'elk.layered.spacing.nodeNodeBetweenLayers': isVertical
-                ? `${computedHeight / 5}`
-                : `${computedWidth / 5}`,
-            'elk.spacing.nodeNode': isVertical ? `${computedWidth / 3}` : `${computedHeight / 3}`,
-            'elk.direction': isVertical ? 'DOWN' : 'RIGHT',
-            'elk.edgeLabels.placement:': 'CENTER',
-            'elk.spacing.edgeLabel': '0',
-            'elk.spacing.edgeEdge': '40',
-            'elk.spacing.edgeNode': '40',
-            'elk.layered.spacing.edgeEdgeBetweenLayers': '40',
-            'elk.layered.spacing.edgeNodeBetweenLayers': '40',
-        };
-        const laidOut: ElkNode = await elk.layout({
-            id: 'root',
-            layoutOptions: graphOptions,
-            children: elkNodes,
-            edges: elkEdges,
-        });
+        // Same computation crud uses for conversations that are not open (utils/graph-layout.ts)
+        const layout = await computeAutoLayout(
+            flowNodes.map((n) => ({ id: n.id, type: n.type as string })),
+            [...edges].map((e) => ({ id: e.id, source: e.source, target: e.target, type: e.type as string })),
+            isVertical
+        );
         // Check if layout was superseded during async operation
         if (version !== layoutVersion) return;
         if (!focusedRowView?.data.is_layout_auto) return;
 
-        flowNodes = [...nodes];
-        flowEdges = [...edges];
-
-        // Build maps for ELK results by ID - ELK does not guarantee stable ordering
-        const elkNodeById = new Map<string, CustomElkNode>(
-            (laidOut.children ?? []).map(n => [n.id, n as CustomElkNode])
-        );
-        const elkEdgeById = new Map<string, ElkExtendedEdge>(
-            (laidOut.edges ?? []).map(e => [e.id, e as ElkExtendedEdge])
-        );
+        // Connected nodes are placed by the layout; only unconnected ones can be dragged
+        flowNodes = [...nodes].map((n) => ({ ...n, draggable: !layout.connectedNodeIds.has(n.id) }));
+        nodes = flowNodes;
 
         const newPositions: DbNode[] = [];
         const oldPositions: DbNode[] = [];
         for (const flowNode of flowNodes) {
-            if (!connectedNodeIds.has(flowNode.id)) continue;
-            const elkNode = elkNodeById.get(flowNode.id);
-            if (!elkNode) continue;
-            if (elkNode.x === flowNode.position.x && elkNode.y === flowNode.position.y) continue;
+            const position = layout.positions.get(flowNode.id);
+            if (!position) continue;
+            if (position.x === flowNode.position.x && position.y === flowNode.position.y) continue;
             newPositions.push({
                 id: (flowNode.data as NodeData).rowView.id,
-                position_x: elkNode.x!,
-                position_y: elkNode.y!,
+                position_x: position.x,
+                position_y: position.y,
             } as DbNode);
             oldPositions.push({
                 id: (flowNode.data as NodeData).rowView.id,
@@ -685,18 +538,15 @@
             if (!focusedRowView?.data.is_layout_auto) return;
         }
 
-        flowEdges = [...edges];
-
-        // Update edges with ELK data - must create new objects
-        const updatedEdges = flowEdges.map((flowEdge) => {
-            const elkEdge = elkEdgeById.get(flowEdge.id);
+        // Update edges with ELK routes - must create new objects
+        edges = [...edges].map((flowEdge) => {
+            const elkEdge = layout.edges.get(flowEdge.id);
             if (!elkEdge) return flowEdge;
             return {
                 ...flowEdge,
                 data: { ...(flowEdge.data as EdgeData), elkEdge: elkEdge },
             };
         });
-        edges = updatedEdges;
     }
 
     // ============================================================================
@@ -770,7 +620,7 @@
         isLoading = true;
         try {
             const filteredNodes = nodesToDelete.filter((n) => n.type !== NODE_TYPES.ROOT);
-            await deleteGraphSelection(filteredNodes, edgesToDelete, codeTemplate);
+            await deleteGraphSelection(filteredNodes, edgesToDelete);
         } catch (error) {
             toastError('Failed to delete', error);
             blur();

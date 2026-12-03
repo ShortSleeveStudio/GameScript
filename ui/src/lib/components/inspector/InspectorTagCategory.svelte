@@ -47,7 +47,7 @@
 
     async function handleAddValue() {
         try {
-            await crud.create(rowView.id, 'New Value');
+            await crud.create(rowView.id);
             toastSuccess('Tag value created');
         } catch (error) {
             toastError('Failed to create tag value', error);
@@ -66,7 +66,8 @@
 
     async function handleDeleteValue(payload: { rowView: IDbRowView<BaseTagValue> }) {
         try {
-            await crud.remove(payload.rowView.id);
+            // The list asked the user to confirm
+            await crud.remove(payload.rowView.id, { confirmed: true });
             toastSuccess('Tag value deleted');
         } catch (error) {
             toastError('Failed to delete tag value', error);

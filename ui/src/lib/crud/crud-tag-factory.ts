@@ -10,12 +10,15 @@ import { db } from '$lib/db';
 import { registerUndoable, Undoable } from '$lib/undo';
 import {
   query,
+  checkName,
   tagCategoryIdToColumn,
   type Row,
   type TableRef,
   type BaseTagCategory,
   type BaseTagValue,
 } from '@gamescript/shared';
+import { updateRowsTracked, requireConfirmed, type Confirmed } from './crud-common.js';
+import { validateReferences } from './crud-rules.js';
 
 // Re-export base types for consumers
 export type { BaseTagCategory, BaseTagValue };
@@ -32,6 +35,8 @@ export interface TagCategoryConfig {
 
 /** Configuration for tag value CRUD operations */
 export interface TagValueConfig {
+  /** Table for tag categories (values must belong to an existing category) */
+  categoryTable: TableRef;
   /** Table for tag values */
   valueTable: TableRef;
   /** Table for entities that have tag assignments */
@@ -45,10 +50,13 @@ export interface TagValueConfig {
 export interface TagCategoryCrud<TCategory extends BaseTagCategory> {
   getAll(): Promise<TCategory[]>;
   getById(id: number): Promise<TCategory | null>;
-  create(name: string): Promise<TCategory>;
+  create(name?: string): Promise<TCategory>;
   updateMany(oldCategories: TCategory[], newCategories: TCategory[]): Promise<TCategory[]>;
   updateOne(oldCategory: TCategory, newCategory: TCategory): Promise<TCategory>;
-  remove(categoryId: number): Promise<void>;
+  /** What deleting the category destroys: its values and every assignment */
+  getRemovalImpact(categoryId: number): Promise<{ values: number; assignments: number }>;
+  /** Cannot be undone; see getRemovalImpact */
+  remove(categoryId: number, options: Confirmed): Promise<void>;
 }
 
 /**
@@ -103,7 +111,8 @@ export function createTagCategoryCrud<TCategory extends BaseTagCategory>(
       return db.selectById<TCategory>(categoryTable, id);
     },
 
-    async create(name: string): Promise<TCategory> {
+    async create(name: string = 'New Tag Category'): Promise<TCategory> {
+      checkName('Tag category', name);
       let category: TCategory | undefined;
 
       await db.transaction(async (tx) => {
@@ -143,21 +152,7 @@ export function createTagCategoryCrud<TCategory extends BaseTagCategory>(
       oldCategories: TCategory[],
       newCategories: TCategory[]
     ): Promise<TCategory[]> {
-      const results = await db.updateRows<TCategory>(categoryTable, newCategories);
-
-      registerUndoable(
-        new Undoable(
-          oldCategories.length > 1 ? 'Update tag categories' : 'Update tag category',
-          async () => {
-            await db.updateRows(categoryTable, oldCategories);
-          },
-          async () => {
-            await db.updateRows(categoryTable, newCategories);
-          }
-        )
-      );
-
-      return results;
+      return updateRowsTracked<TCategory>(categoryTable, oldCategories, newCategories, oldCategories.length > 1 ? 'Update tag categories' : 'Update tag category');
     },
 
     async updateOne(
@@ -168,7 +163,16 @@ export function createTagCategoryCrud<TCategory extends BaseTagCategory>(
       return results[0];
     },
 
-    async remove(categoryId: number): Promise<void> {
+    async getRemovalImpact(categoryId: number): Promise<{ values: number; assignments: number }> {
+      const column = tagCategoryIdToColumn(categoryId) as keyof Row;
+      return {
+        values: await db.count<BaseTagValue>(valueTable, query<BaseTagValue>().where('category_id').eq(categoryId).build()),
+        assignments: await db.count<Row>(entityTable, query<Row>().where(column).isNotNull().build()),
+      };
+    },
+
+    async remove(categoryId: number, options: Confirmed): Promise<void> {
+      requireConfirmed(options, 'Deleting a tag category');
       await deleteCategory(categoryId);
       // Not undoable: deletes category, all values, and entity assignments. User confirms via modal.
     },
@@ -183,10 +187,13 @@ export interface TagValueCrud<TValue extends BaseTagValue> {
   getAll(): Promise<TValue[]>;
   getById(id: number): Promise<TValue | null>;
   getByCategory(categoryId: number): Promise<TValue[]>;
-  create(categoryId: number, name: string): Promise<TValue>;
+  create(categoryId: number, name?: string): Promise<TValue>;
   updateMany(oldValues: TValue[], newValues: TValue[]): Promise<TValue[]>;
   updateOne(oldValue: TValue, newValue: TValue): Promise<TValue>;
-  remove(valueId: number): Promise<void>;
+  /** How many conversations/localizations have this value (they lose it) */
+  getRemovalImpact(valueId: number): Promise<{ assignments: number }>;
+  /** Cannot be undone; see getRemovalImpact */
+  remove(valueId: number, options: Confirmed): Promise<void>;
 }
 
 /**
@@ -195,7 +202,7 @@ export interface TagValueCrud<TValue extends BaseTagValue> {
 export function createTagValueCrud<TValue extends BaseTagValue, TEntity extends Row>(
   config: TagValueConfig
 ): TagValueCrud<TValue> {
-  const { valueTable, entityTable } = config;
+  const { categoryTable, valueTable, entityTable } = config;
 
   // Helper to delete a value and clear its entity assignments
   async function deleteValue(valueId: number): Promise<void> {
@@ -229,7 +236,9 @@ export function createTagValueCrud<TValue extends BaseTagValue, TEntity extends 
       );
     },
 
-    async create(categoryId: number, name: string): Promise<TValue> {
+    async create(categoryId: number, name: string = 'New Value'): Promise<TValue> {
+      checkName('Tag value', name);
+      await validateReferences(categoryTable, [categoryId], 'Tag category');
       const value = await db.insert<TValue>(valueTable, {
         category_id: categoryId,
         name,
@@ -245,6 +254,7 @@ export function createTagValueCrud<TValue extends BaseTagValue, TEntity extends 
             await deleteValue(capturedValue.id);
           },
           async () => {
+            await validateReferences(categoryTable, [capturedValue.category_id], 'Tag category');
             await db.insertWithId<TValue>(valueTable, capturedValue);
           }
         )
@@ -257,21 +267,7 @@ export function createTagValueCrud<TValue extends BaseTagValue, TEntity extends 
       oldValues: TValue[],
       newValues: TValue[]
     ): Promise<TValue[]> {
-      const results = await db.updateRows<TValue>(valueTable, newValues);
-
-      registerUndoable(
-        new Undoable(
-          oldValues.length > 1 ? 'Update tag values' : 'Update tag value',
-          async () => {
-            await db.updateRows(valueTable, oldValues);
-          },
-          async () => {
-            await db.updateRows(valueTable, newValues);
-          }
-        )
-      );
-
-      return results;
+      return updateRowsTracked<TValue>(valueTable, oldValues, newValues, oldValues.length > 1 ? 'Update tag values' : 'Update tag value');
     },
 
     async updateOne(
@@ -282,7 +278,15 @@ export function createTagValueCrud<TValue extends BaseTagValue, TEntity extends 
       return results[0];
     },
 
-    async remove(valueId: number): Promise<void> {
+    async getRemovalImpact(valueId: number): Promise<{ assignments: number }> {
+      const value = await db.selectById<TValue>(valueTable, valueId);
+      if (!value) return { assignments: 0 };
+      const column = tagCategoryIdToColumn(value.category_id) as keyof TEntity;
+      return { assignments: await db.count<TEntity>(entityTable, query<TEntity>().where(column).eq(valueId).build()) };
+    },
+
+    async remove(valueId: number, options: Confirmed): Promise<void> {
+      requireConfirmed(options, 'Deleting a tag value');
       await deleteValue(valueId);
       // Not undoable: deletes value and entity assignments. User confirms via modal.
     },

@@ -5,8 +5,23 @@ import {
   type Localization,
   type TransactionContext,
   type GenderCategory,
+  type ImportBatchResult,
+  isLocaleFormColumn,
+  TABLE_CONVERSATIONS,
   TABLE_LOCALIZATIONS,
+  TABLE_LOCALIZATION_TAG_VALUES,
+  checkLocalizationDeletable,
 } from '@gamescript/shared';
+import {
+  selectByIds,
+  validateLocalizationSubjects,
+  validateLocalizationsUnreferenced,
+  validateReferences,
+  validateRestore, validateRestoreOne,
+  validateRowUpdates,
+  validateTagAssignments,
+} from './crud-rules.js';
+import { updateRowsTracked, setTag as setTagInTable, requireConfirmed, type Confirmed } from './crud-common.js';
 
 // ============================================================================
 // Constants
@@ -86,9 +101,10 @@ export async function getByParent(conversationId: number): Promise<Localization[
 // ============================================================================
 
 export interface CreateLocalizationParams {
-  parent: number | null;
-  name: string;
-  is_system_created?: boolean;
+  /** Conversation the text belongs to; defaults to none */
+  parent?: number | null;
+  /** Defaults to empty */
+  name?: string;
   subject_actor?: number | null;
   subject_gender?: GenderCategory | null;
   is_templated?: boolean;
@@ -98,13 +114,16 @@ export interface CreateLocalizationParams {
 // Create
 // ============================================================================
 
-export async function create(params: CreateLocalizationParams): Promise<Localization> {
+export async function create(params: CreateLocalizationParams = {}): Promise<Localization> {
+  await validateLocalizationSubjects([params]);
+  await validateReferences(TABLE_CONVERSATIONS, [params.parent], 'Conversation');
   const localization = await db.insert<Localization>(
     TABLE_LOCALIZATIONS,
     {
-      parent: params.parent,
-      name: params.name,
-      is_system_created: params.is_system_created ?? false,
+      parent: params.parent ?? null,
+      name: params.name ?? '',
+      // Only nodes, actors and locales create system-owned (undeletable) text
+      is_system_created: false,
       subject_actor: params.subject_actor ?? null,
       subject_gender: params.subject_gender ?? null,
       is_templated: params.is_templated ?? false,
@@ -120,6 +139,7 @@ export async function create(params: CreateLocalizationParams): Promise<Localiza
         await db.delete(TABLE_LOCALIZATIONS, capturedLocalization.id);
       },
       async () => {
+        await validateRestoreOne('localizations', capturedLocalization, 'text');
         await db.insertWithId<Localization>(TABLE_LOCALIZATIONS, capturedLocalization);
       }
     )
@@ -133,21 +153,7 @@ export async function create(params: CreateLocalizationParams): Promise<Localiza
 // ============================================================================
 
 export async function updateMany(oldLocalizations: Localization[], newLocalizations: Localization[]): Promise<Localization[]> {
-  const results = await db.updateRows<Localization>(TABLE_LOCALIZATIONS, newLocalizations);
-
-  registerUndoable(
-    new Undoable(
-      oldLocalizations.length > 1 ? 'Update localizations' : 'Update localization',
-      async () => {
-        await db.updateRows(TABLE_LOCALIZATIONS, oldLocalizations);
-      },
-      async () => {
-        await db.updateRows(TABLE_LOCALIZATIONS, newLocalizations);
-      }
-    )
-  );
-
-  return results;
+  return updateRowsTracked<Localization>(TABLE_LOCALIZATIONS, oldLocalizations, newLocalizations, oldLocalizations.length > 1 ? 'Update localizations' : 'Update localization');
 }
 
 export async function updateOne(oldLocalization: Localization, newLocalization: Localization): Promise<Localization> {
@@ -161,7 +167,35 @@ export async function updateOne(oldLocalization: Localization, newLocalization: 
  * Does NOT register undo - caller is responsible for batching undo across multiple calls.
  */
 export async function updatePartial(id: number, partial: Partial<Localization>): Promise<void> {
+  await validateRowUpdates(TABLE_LOCALIZATIONS, [{ ...partial, id }]);
   await db.updatePartial<Localization>(TABLE_LOCALIZATIONS, id, partial);
+}
+
+/**
+ * Change individual text cells across many localizations as one undoable step
+ * (used by search/replace). Only the listed cells are written.
+ */
+export async function updateCells(
+  changes: Array<{ id: number; columnId: string; oldValue: unknown; newValue: unknown }>,
+  undoDescription: string
+): Promise<void> {
+  if (changes.length === 0) return;
+  const oldById = new Map<number, Record<string, unknown>>();
+  const newById = new Map<number, Record<string, unknown>>();
+  for (const change of changes) {
+    if (!oldById.has(change.id)) {
+      oldById.set(change.id, { id: change.id });
+      newById.set(change.id, { id: change.id });
+    }
+    oldById.get(change.id)![change.columnId] = change.oldValue;
+    newById.get(change.id)![change.columnId] = change.newValue;
+  }
+  await updateRowsTracked<Localization>(
+    TABLE_LOCALIZATIONS,
+    [...oldById.values()] as Partial<Localization>[],
+    [...newById.values()] as Array<Partial<Localization> & { id: number }>,
+    undoDescription
+  );
 }
 
 /**
@@ -178,6 +212,12 @@ export async function updatePartialBatch(
   connection?: TransactionContext
 ): Promise<number> {
   if (updates.length === 0) return 0;
+
+  await validateRowUpdates(
+    TABLE_LOCALIZATIONS,
+    updates.map(({ id, data }) => ({ ...data, id })),
+    connection
+  );
 
   let count = 0;
   for (const { id, data } of updates) {
@@ -200,6 +240,10 @@ export async function createBatchWithIds(
   connection?: TransactionContext
 ): Promise<Localization[]> {
   if (rows.length === 0) return [];
+  rows = rows.map((r) => ({ ...r, is_system_created: false }));
+  await validateLocalizationSubjects(rows, connection);
+  await validateTagAssignments(TABLE_LOCALIZATION_TAG_VALUES, rows, connection);
+  await validateReferences(TABLE_CONVERSATIONS, rows.map((r) => r.parent), 'Conversation', connection);
   return db.insertMany<Localization>(TABLE_LOCALIZATIONS, rows, connection);
 }
 
@@ -209,7 +253,8 @@ export async function createBatchWithIds(
 
 export async function remove(localizationId: number): Promise<void> {
   const localization = await db.selectById<Localization>(TABLE_LOCALIZATIONS, localizationId);
-  if (!localization) throw new Error(`Localization ${localizationId} not found`);
+  checkLocalizationDeletable(localization, localizationId);
+  await validateLocalizationsUnreferenced([localizationId]);
 
   await db.delete(TABLE_LOCALIZATIONS, localizationId);
 
@@ -219,6 +264,7 @@ export async function remove(localizationId: number): Promise<void> {
     new Undoable(
       'Delete localization',
       async () => {
+        await validateRestoreOne('localizations', capturedLocalization, 'text');
         await db.insertWithId<Localization>(TABLE_LOCALIZATIONS, capturedLocalization);
       },
       async () => {
@@ -231,8 +277,13 @@ export async function remove(localizationId: number): Promise<void> {
 export async function removeMany(localizations: Localization[]): Promise<void> {
   if (localizations.length === 0) return;
 
-  const ids = localizations.map((l) => l.id);
-  const capturedLocalizations = localizations.map((l) => ({ ...l }));
+  const stored = await selectByIds<Localization>(TABLE_LOCALIZATIONS, localizations.map((l) => l.id));
+  for (const loc of localizations) checkLocalizationDeletable(stored.get(loc.id) ?? null, loc.id);
+  await validateLocalizationsUnreferenced(localizations.map((l) => l.id));
+
+  // Delete and capture the stored rows, never the caller's copies
+  const ids = [...stored.keys()];
+  const capturedLocalizations = [...stored.values()].map((l) => ({ ...l }));
 
   await db.delete(TABLE_LOCALIZATIONS, ids);
 
@@ -240,6 +291,7 @@ export async function removeMany(localizations: Localization[]): Promise<void> {
     new Undoable(
       localizations.length > 1 ? 'Delete localizations' : 'Delete localization',
       async () => {
+        await validateRestore({ localizations: capturedLocalizations });
         await db.insertMany<Localization>(TABLE_LOCALIZATIONS, capturedLocalizations);
       },
       async () => {
@@ -247,4 +299,64 @@ export async function removeMany(localizations: Localization[]): Promise<void> {
       }
     )
   );
+}
+
+// ============================================================================
+// Import
+// ============================================================================
+
+/**
+ * Apply one batch of imported rows (CSV or Google Sheets) in a single transaction.
+ * Rows whose id exists are updated; in 'upsert' mode the rest are inserted with their id,
+ * otherwise they are skipped. Not undoable (imports can touch every row).
+ */
+export async function importBatch(
+  rows: Array<{ id: number; data: Partial<Localization> }>,
+  mode: 'update' | 'upsert',
+  options: Confirmed
+): Promise<ImportBatchResult> {
+  requireConfirmed(options, 'Importing localizations');
+  // Imports carry only what the CSV format defines: the name, the conversation and text.
+  // Anything else (ownership, subject, tags) is never taken from a file.
+  const importable = (data: Partial<Localization>): Partial<Localization> => {
+    const clean: Record<string, unknown> = {};
+    for (const [column, value] of Object.entries(data)) {
+      if (column === 'name' || column === 'parent' || isLocaleFormColumn(column)) clean[column] = value;
+    }
+    return clean as Partial<Localization>;
+  };
+  rows = rows.map((r) => ({ id: r.id, data: importable(r.data) }));
+  const existing = await getByIdsChunked(rows.map((r) => r.id));
+
+  const rowsToUpdate: Array<{ id: number; data: Partial<Localization> }> = [];
+  const rowsToInsert: Localization[] = [];
+  let skipped = 0;
+
+  for (const row of rows) {
+    if (existing.has(row.id)) {
+      rowsToUpdate.push(row);
+    } else if (mode === 'upsert') {
+      rowsToInsert.push({
+        name: '',
+        parent: null,
+        ...row.data,
+        is_system_created: false,
+        id: row.id,
+      } as Localization);
+    } else {
+      skipped++;
+    }
+  }
+
+  await db.transaction(async (tx) => {
+    if (rowsToUpdate.length > 0) await updatePartialBatch(rowsToUpdate, tx);
+    if (rowsToInsert.length > 0) await createBatchWithIds(rowsToInsert, tx);
+  });
+
+  return { updated: rowsToUpdate.length, inserted: rowsToInsert.length, skipped };
+}
+
+/** Assign a tag value (or clear it with null) for one tag category. */
+export async function setTag(rowId: number, categoryId: number, valueId: number | null): Promise<Localization> {
+  return setTagInTable<Localization>(TABLE_LOCALIZATIONS, rowId, categoryId, valueId);
 }

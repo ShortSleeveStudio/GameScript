@@ -153,8 +153,8 @@
       const allLocales = await locales.getAll();
       createModalNameTracker.loadNames(allLocales.map(l => ({ id: l.id, name: l.name })));
 
-      // Generate a unique default name
-      newLocaleName = createModalNameTracker.generateUniqueName('New Locale');
+      // Unused default code, suggested by crud
+      newLocaleName = await locales.suggestNewName();
       nameError = null;
       isCreateModalOpen = true;
     } catch (err) {

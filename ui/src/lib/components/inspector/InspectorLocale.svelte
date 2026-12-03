@@ -12,6 +12,7 @@
     import type { IDbRowView } from '$lib/db';
     import type { FocusPayloadLocale } from '$lib/stores/focus.js';
     import { IsLoadingStore } from '$lib/stores/is-loading.js';
+    import { toastError } from '$lib/stores/notifications.js';
     import { wasSavePressed } from '$lib/utils/keybinding.js';
     import { common } from '$lib/crud';
     import { RowColumnId, InspectorField, Dropdown } from '$lib/components/common';
@@ -95,11 +96,22 @@
 
         if (value === currentCode) return;
 
+        await saveCode(value);
+    }
+
+    /** Save a new locale code. Crud rejects empty or duplicate codes. */
+    async function saveCode(code: string): Promise<boolean> {
         const oldRow = { ...rowView.getValue() };
-        const newRow = { ...oldRow, name: value };
-        await isLoading.wrapPromise(
-            common.updateOne(rowView.tableType, oldRow, newRow, LOCALE_UNDO_CODE)
-        );
+        const newRow = { ...oldRow, name: code };
+        try {
+            await isLoading.wrapPromise(
+                common.updateOne(rowView.tableType, oldRow, newRow, LOCALE_UNDO_CODE)
+            );
+            return true;
+        } catch (error) {
+            toastError('Failed to update locale code', error);
+            return false;
+        }
     }
 
     function onCustomKeyUp(e: KeyboardEvent): void {
@@ -117,11 +129,9 @@
         }
         if (newValue === currentCode) return;
 
-        const oldRow = { ...rowView.getValue() };
-        const newRow = { ...oldRow, name: newValue };
-        await isLoading.wrapPromise(
-            common.updateOne(rowView.tableType, oldRow, newRow, LOCALE_UNDO_CODE)
-        );
+        if (!(await saveCode(newValue))) {
+            customInputValue = currentCode;
+        }
     }
 
     function onCancelCustom(): void {

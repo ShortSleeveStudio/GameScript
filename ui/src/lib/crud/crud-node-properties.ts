@@ -3,7 +3,11 @@ import { registerUndoable, Undoable } from '$lib/undo';
 import {
   type NodeProperty,
   TABLE_NODE_PROPERTIES,
+  TABLE_NODES,
 } from '@gamescript/shared';
+import { validatePropertyAssignments, validateReferences, validateRestore, validateRestoreOne, selectByIds } from './crud-rules.js';
+import { updateRowsTracked } from './crud-common.js';
+import { addProperty, setPropertyValue, type PropertyRow, type PropertyValueChange } from './crud-property-assignments.js';
 
 // ============================================================================
 // Types
@@ -25,6 +29,8 @@ export interface CreateNodePropertyParams {
 // ============================================================================
 
 export async function create(params: CreateNodePropertyParams): Promise<NodeProperty> {
+  await validatePropertyAssignments(TABLE_NODES, [params]);
+  await validateReferences(TABLE_NODES, [params.parent], 'Node');
   const nodeProperty = await db.insert<NodeProperty>(
     TABLE_NODE_PROPERTIES,
     {
@@ -48,6 +54,7 @@ export async function create(params: CreateNodePropertyParams): Promise<NodeProp
         await db.delete(TABLE_NODE_PROPERTIES, capturedNodeProperty.id);
       },
       async () => {
+        await validateRestoreOne('nodeProperties', capturedNodeProperty, 'property');
         await db.insertWithId<NodeProperty>(TABLE_NODE_PROPERTIES, capturedNodeProperty);
       }
     )
@@ -61,21 +68,7 @@ export async function create(params: CreateNodePropertyParams): Promise<NodeProp
 // ============================================================================
 
 export async function updateMany(oldProperties: NodeProperty[], newProperties: NodeProperty[]): Promise<NodeProperty[]> {
-  const results = await db.updateRows<NodeProperty>(TABLE_NODE_PROPERTIES, newProperties);
-
-  registerUndoable(
-    new Undoable(
-      oldProperties.length > 1 ? 'Update node properties' : 'Update node property',
-      async () => {
-        await db.updateRows(TABLE_NODE_PROPERTIES, oldProperties);
-      },
-      async () => {
-        await db.updateRows(TABLE_NODE_PROPERTIES, newProperties);
-      }
-    )
-  );
-
-  return results;
+  return updateRowsTracked<NodeProperty>(TABLE_NODE_PROPERTIES, oldProperties, newProperties, oldProperties.length > 1 ? 'Update node properties' : 'Update node property');
 }
 
 export async function updateOne(oldProperty: NodeProperty, newProperty: NodeProperty): Promise<NodeProperty> {
@@ -99,6 +92,7 @@ export async function remove(nodePropertyId: number): Promise<void> {
     new Undoable(
       'Delete node property',
       async () => {
+        await validateRestoreOne('nodeProperties', capturedNodeProperty, 'property');
         await db.insertWithId<NodeProperty>(TABLE_NODE_PROPERTIES, capturedNodeProperty);
       },
       async () => {
@@ -111,8 +105,11 @@ export async function remove(nodePropertyId: number): Promise<void> {
 export async function removeMany(nodeProperties: NodeProperty[]): Promise<void> {
   if (nodeProperties.length === 0) return;
 
-  const ids = nodeProperties.map((p) => p.id);
-  const capturedNodeProperties = nodeProperties.map((p) => ({ ...p }));
+  // Delete and capture the stored rows, never the caller's copies
+  const stored = await selectByIds<NodeProperty>(TABLE_NODE_PROPERTIES, nodeProperties.map((p) => p.id));
+  const ids = [...stored.keys()];
+  if (ids.length === 0) return;
+  const capturedNodeProperties = [...stored.values()].map((p) => ({ ...p }));
 
   await db.delete(TABLE_NODE_PROPERTIES, ids);
 
@@ -120,6 +117,7 @@ export async function removeMany(nodeProperties: NodeProperty[]): Promise<void> 
     new Undoable(
       nodeProperties.length > 1 ? 'Delete node properties' : 'Delete node property',
       async () => {
+        await validateRestore({ nodeProperties: capturedNodeProperties });
         await db.insertMany<NodeProperty>(TABLE_NODE_PROPERTIES, capturedNodeProperties);
       },
       async () => {
@@ -127,4 +125,18 @@ export async function removeMany(nodeProperties: NodeProperty[]): Promise<void> 
       }
     )
   );
+}
+
+// ============================================================================
+// Editing (shared rules for both property kinds, see crud-property-assignments.ts)
+// ============================================================================
+
+/** Add a property; starts on the template's first predefined value if it has any. */
+export async function add(parent: number, templateId: number): Promise<NodeProperty> {
+  return (await addProperty((params) => create(params) as Promise<PropertyRow>, parent, templateId)) as unknown as NodeProperty;
+}
+
+/** Set a property's value to a predefined value or a custom value (converted to the template's type). */
+export async function setValue(propertyId: number, change: PropertyValueChange): Promise<NodeProperty> {
+  return (await setPropertyValue(TABLE_NODE_PROPERTIES, propertyId, change)) as unknown as NodeProperty;
 }

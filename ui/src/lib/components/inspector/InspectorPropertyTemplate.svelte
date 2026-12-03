@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { onMount } from 'svelte';
     /**
      * Inspector panel for property template rows.
      *
@@ -25,6 +26,7 @@
     } from '$lib/components/common';
     import EditableList from '$lib/components/common/EditableList.svelte';
     import { dbConnected } from '$lib/stores/connection.js';
+    import { bridge } from '$lib/api/bridge.js';
     import { toastError, toastSuccess } from '$lib/stores/notifications.js';
     import { IsLoadingStore } from '$lib/stores/is-loading.js';
     import { propertyTemplates as propertyTemplatesCrud, propertyValues as propertyValuesCrud } from '$lib/crud';
@@ -45,6 +47,28 @@
 
     // Get the current template type for display
     let currentType = $derived(rowView.data.type);
+
+    // The type can only change while nothing uses the property (crud explains why not)
+    let typeLockReason: string | null = $state(null);
+    // Bumped when anything that can lock the type changes (from any panel or user)
+    let propertyDataVersion = $state(0);
+    let lockRequest = 0;
+    onMount(() =>
+        bridge.on('dataChanged', (event) => {
+            if (['property_values', 'node_properties', 'conversation_properties', 'property_templates'].includes(event.table)) propertyDataVersion++;
+        })
+    );
+    $effect(() => {
+        const id = rowView.id;
+        void templateValues.length;
+        void propertyDataVersion;
+        // Only the latest request may update the state (replies can arrive out of order)
+        const request = ++lockRequest;
+        propertyTemplatesCrud
+            .getTypeLockReasons([id])
+            .then((reasons) => { if (request === lockRequest) typeLockReason = reasons.get(id) ?? null; })
+            .catch(() => { if (request === lockRequest) typeLockReason = null; });
+    });
 
     // Check if this is a boolean template (booleans don't need predefined values)
     let isBoolean = $derived(currentType === PROPERTY_TYPE_BOOLEAN.id);
@@ -78,27 +102,8 @@
 
     async function handleAddValue() {
         try {
-            const template = rowView.data;
-            // Create default value based on template type
-            const params: Parameters<typeof propertyValuesCrud.create>[0] = {
-                template_id: rowView.id,
-            };
-
-            // Set appropriate default value based on type
-            // Note: Boolean templates don't have predefined values (only true/false)
-            switch (template.type) {
-                case PROPERTY_TYPE_STRING.id:
-                    params.value_string = 'New Value';
-                    break;
-                case PROPERTY_TYPE_INTEGER.id:
-                    params.value_integer = 0;
-                    break;
-                case PROPERTY_TYPE_DECIMAL.id:
-                    params.value_decimal = 0.0;
-                    break;
-            }
-
-            await isLoading.wrapPromise(propertyValuesCrud.create(params));
+            // Crud picks the default for the property's type (boolean properties have no predefined values)
+            await isLoading.wrapPromise(propertyValuesCrud.createDefault(rowView.id));
             toastSuccess('Property value created');
         } catch (error) {
             toastError('Failed to create property value', error);
@@ -107,26 +112,8 @@
 
     async function handleRenameValue(payload: { rowView: IDbRowView<PropertyValue>; name: string }) {
         try {
-            const { rowView: valueRowView, name } = payload;
-            const value = valueRowView.getValue();
-            const template = rowView.data;
-
-            // Update the appropriate value field based on template type
-            // Note: Boolean templates don't have predefined values (only true/false)
-            const updatedValue = { ...value };
-            switch (template.type) {
-                case PROPERTY_TYPE_STRING.id:
-                    updatedValue.value_string = name;
-                    break;
-                case PROPERTY_TYPE_INTEGER.id:
-                    updatedValue.value_integer = parseInt(name, 10) || 0;
-                    break;
-                case PROPERTY_TYPE_DECIMAL.id:
-                    updatedValue.value_decimal = parseFloat(name) || 0;
-                    break;
-            }
-
-            await isLoading.wrapPromise(propertyValuesCrud.updateOne(value, updatedValue));
+            // Crud converts the text to the property's type
+            await isLoading.wrapPromise(propertyValuesCrud.setValueFromInput(payload.rowView.id, payload.name));
         } catch (error) {
             toastError('Failed to rename property value', error);
         }
@@ -134,7 +121,8 @@
 
     async function handleDeleteValue(payload: { rowView: IDbRowView<PropertyValue> }) {
         try {
-            await isLoading.wrapPromise(propertyValuesCrud.remove(payload.rowView.id));
+            // The list asked the user to confirm
+            await isLoading.wrapPromise(propertyValuesCrud.remove(payload.rowView.id, { confirmed: true }));
             toastSuccess('Property value deleted');
         } catch (error) {
             toastError('Failed to delete property value', error);
@@ -176,7 +164,8 @@
     <Dropdown
         options={typeOptions}
         value={currentType}
-        disabled={$isLoading}
+        disabled={$isLoading || !!typeLockReason}
+        title={typeLockReason ?? undefined}
         onchange={handleTypeChange}
     />
 </InspectorField>

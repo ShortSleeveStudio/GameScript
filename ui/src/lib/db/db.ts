@@ -391,11 +391,33 @@ class Database {
 
         if (connection) {
             await doInserts(connection);
+            await this.syncIdSequence(tableType, connection);
         } else {
-            await bridge.transaction(doInserts);
+            await bridge.transaction(async (tx) => {
+                await doInserts(tx);
+                await this.syncIdSequence(tableType, tx);
+            });
         }
 
         return results;
+    }
+
+    /**
+     * After inserting rows with explicit ids, move the table's id sequence past them.
+     * PostgreSQL SERIAL sequences do not advance on explicit ids, so the next normal
+     * insert would collide. SQLite AUTOINCREMENT tracks the max id itself.
+     */
+    async syncIdSequence(tableType: TableRef, connection?: TransactionContext): Promise<void> {
+        if (this._dialect !== 'postgres') return;
+        const table = this.quoteIdentifier(tableType.name);
+        // Only ever move the sequence forward: ids above the max may belong to deleted rows
+        // that undo can still restore
+        await bridge.query(
+            `SELECT setval(s.seq, GREATEST(COALESCE((SELECT MAX(id) FROM ${table}), 1), COALESCE(pg_sequence_last_value(s.seq::regclass), 1)))
+             FROM (SELECT pg_get_serial_sequence('${table}', 'id') AS seq) s`,
+            [],
+            connection
+        );
     }
 
     // =========================================================================

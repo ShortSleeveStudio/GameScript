@@ -18,6 +18,7 @@
     import { query, type IDbTableView, type IDbRowView } from '$lib/db';
     import { propertyTemplatesTable, propertyValuesTable } from '$lib/tables';
     import { common } from '$lib/crud';
+    import type { PropertyValueChange } from '$lib/crud/crud-property-assignments.js';
     import { onDestroy, onMount } from 'svelte';
     import { IsLoadingStore } from '$lib/stores/is-loading.js';
     import Button from './Button.svelte';
@@ -41,17 +42,8 @@
      * CRUD operations interface for property entities.
      */
     interface PropertyCrud {
-        create(params: {
-            parent: number;
-            template: number;
-            is_reference: boolean;
-            reference_value: number | null;
-            value_string?: string;
-            value_integer?: number;
-            value_decimal?: number;
-            value_boolean?: boolean;
-        }): Promise<PropertyEntity>;
-        updateOne(oldProperty: PropertyEntity, newProperty: PropertyEntity): Promise<PropertyEntity>;
+        add(parent: number, templateId: number): Promise<unknown>;
+        setValue(propertyId: number, change: PropertyValueChange): Promise<unknown>;
         remove(propertyId: number): Promise<void>;
     }
 
@@ -133,44 +125,8 @@
 
     async function addProperty(): Promise<void> {
         if (selectedTemplateId === undefined) return;
-
-        const template = templateMap.get(selectedTemplateId);
-        if (!template) return;
-
-        // Check if there are predefined values for this template
-        const predefinedValues = getValuesForTemplate(selectedTemplateId);
-        const hasPredefinedValues = predefinedValues.length > 0;
-
-        // If there are predefined values, default to selecting the first one
-        // Otherwise, create with custom (empty) value
-        if (hasPredefinedValues) {
-            const firstValue = predefinedValues[0].data;
-            await isLoading.wrapPromise(
-                propertyCrud.create({
-                    parent: rowView.id,
-                    template: selectedTemplateId,
-                    is_reference: true,
-                    reference_value: firstValue.id,
-                    value_string: '',
-                    value_integer: 0,
-                    value_decimal: 0,
-                    value_boolean: false,
-                })
-            );
-        } else {
-            await isLoading.wrapPromise(
-                propertyCrud.create({
-                    parent: rowView.id,
-                    template: selectedTemplateId,
-                    is_reference: false,
-                    reference_value: null,
-                    value_string: '',
-                    value_integer: 0,
-                    value_decimal: 0,
-                    value_boolean: false,
-                })
-            );
-        }
+        // Crud picks the starting value (first predefined value, or an empty custom value)
+        await isLoading.wrapPromise(propertyCrud.add(rowView.id, selectedTemplateId));
     }
 
     async function deleteProperty(propertyId: number): Promise<void> {
@@ -179,51 +135,15 @@
         );
     }
 
-    /** Handle value changes from PropertyCombobox */
+    /** Handle value changes from PropertyCombobox (crud converts custom values to the template's type) */
     async function handlePropertyValueChange(
         propertyRowView: IDbRowView<PropertyEntity>,
         payload: PropertyComboboxChangePayload
     ): Promise<void> {
-        const oldProperty = propertyRowView.getValue();
-        const type = getTemplateType(oldProperty.template);
-
-        const newProperty: PropertyEntity = {
-            ...oldProperty,
-            is_reference: !payload.isCustom,
-            reference_value: payload.isCustom ? null : payload.referenceValueId,
-        };
-
-        // If using custom value, set the appropriate value field
-        if (payload.isCustom) {
-            switch (type) {
-                case PROPERTY_TYPE_STRING.id:
-                    newProperty.value_string = String(payload.customValue ?? '');
-                    break;
-                case PROPERTY_TYPE_INTEGER.id:
-                    newProperty.value_integer = typeof payload.customValue === 'number'
-                        ? payload.customValue
-                        : parseInt(String(payload.customValue)) || 0;
-                    break;
-                case PROPERTY_TYPE_DECIMAL.id:
-                    newProperty.value_decimal = typeof payload.customValue === 'number'
-                        ? payload.customValue
-                        : parseFloat(String(payload.customValue)) || 0;
-                    break;
-                case PROPERTY_TYPE_BOOLEAN.id:
-                    newProperty.value_boolean = payload.customValue === true;
-                    break;
-            }
-        } else {
-            // Clear custom values when using reference
-            newProperty.value_string = '';
-            newProperty.value_integer = 0;
-            newProperty.value_decimal = 0;
-            newProperty.value_boolean = false;
-        }
-
-        await isLoading.wrapPromise(
-            propertyCrud.updateOne(oldProperty, newProperty)
-        );
+        const change: PropertyValueChange = payload.isCustom
+            ? { kind: 'custom', value: payload.customValue }
+            : { kind: 'reference', valueId: payload.referenceValueId as number };
+        await isLoading.wrapPromise(propertyCrud.setValue(propertyRowView.id, change));
     }
 
     // All templates for this entity type are available

@@ -1,5 +1,9 @@
 package com.shortsleevestudio.gamescript.database
 
+import com.intellij.notification.NotificationGroupManager
+import com.intellij.notification.NotificationType
+import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.diagnostic.Logger
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.sql.Connection
@@ -39,6 +43,28 @@ class SqliteConnection(private val path: String) {
         exec("PRAGMA journal_mode=DELETE")
         // Set busy timeout to 30 seconds
         exec("PRAGMA busy_timeout=30000")
+        // Enforce foreign keys (SQLite leaves them off by default), matching PostgreSQL
+        exec("PRAGMA foreign_keys=ON")
+
+        // Existing rows are not re-checked by SQLite: report any that already point at missing data
+        try {
+            val violations = query("PRAGMA foreign_key_check")
+            if (violations.isNotEmpty()) {
+                val summary = violations.map { "${it["table"]} -> ${it["parent"]}" }.distinct().joinToString(", ")
+                val message = "GameScript: ${violations.size} row(s) in $path reference missing data ($summary). " +
+                    "Editing those references will fail until they point at existing rows."
+                Logger.getInstance(SqliteConnection::class.java).warn(message)
+                // Show it to the user too (same balloon group the plugin's other notifications use)
+                ApplicationManager.getApplication().invokeLater {
+                    NotificationGroupManager.getInstance()
+                        .getNotificationGroup("GameScript")
+                        .createNotification(message, NotificationType.WARNING)
+                        .notify(null)
+                }
+            }
+        } catch (e: Exception) {
+            Logger.getInstance(SqliteConnection::class.java).warn("GameScript: foreign_key_check failed", e)
+        }
     }
 
     /**

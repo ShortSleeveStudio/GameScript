@@ -10,7 +10,12 @@ import {
   TABLE_LOCALES,
   TABLE_LOCALE_PRINCIPAL,
   DB_DEFAULT_LOCALE_ID,
+  checkLocaleDeletable,
+  DataRuleError,
+  checkLocaleName,
 } from '@gamescript/shared';
+import { bringUpToDate, selectByIds } from './crud-rules.js';
+import { updateRowsTracked } from './crud-common.js';
 
 // ============================================================================
 // Read
@@ -37,7 +42,9 @@ export interface CreateLocaleResult {
 // Create
 // ============================================================================
 
-export async function create(name: string): Promise<CreateLocaleResult> {
+export async function create(code: string): Promise<CreateLocaleResult> {
+  const name = code.trim();
+  checkLocaleName(name, await getAll(), null);
   let locale: Locale | undefined;
   let localization: Localization | undefined;
 
@@ -74,23 +81,34 @@ export async function create(name: string): Promise<CreateLocaleResult> {
   if (!locale || !localization) throw new Error('Failed to create locale');
 
   const capturedLocale = { ...locale };
-  const capturedLocalization = { ...localization };
+  let capturedLocalization: Localization = { ...localization };
+  const columns = localeIdToColumns(capturedLocale.id).all;
+  // Text entered in the new locale before undo, so redo brings it back
+  let capturedText: Array<Partial<Localization> & { id: number }> = [];
 
   registerUndoable(
     new Undoable(
       `Create locale "${name}"`,
       async () => {
+        const current = await db.selectById<Localization>(TABLE_LOCALIZATIONS, capturedLocalization.id);
+        if (current) capturedLocalization = { ...current };
+        capturedText = await captureLocaleText(columns);
         await deleteInternal(capturedLocale.id);
       },
       async () => {
-        // Redo: restore in transaction
+        // The code may have been taken since
+        checkLocaleCodeAvailable(capturedLocale.name, await getAll(), capturedLocale.id);
         await db.transaction(async (tx) => {
-          await db.insertWithId<Localization>(TABLE_LOCALIZATIONS, capturedLocalization, tx);
-          await db.insertWithId<Locale>(TABLE_LOCALES, capturedLocale, tx);
-          const columns = localeIdToColumns(capturedLocale.id);
-          for (const col of columns.all) {
+          // Columns first: the captured rows may include this locale's columns
+          for (const col of columns) {
             await db.addColumn(TABLE_LOCALIZATIONS, col, 'TEXT', tx);
           }
+          await bringUpToDate(TABLE_LOCALIZATIONS, [capturedLocalization], tx, { localeIds: [capturedLocale.id] });
+          await db.insertWithId<Localization>(TABLE_LOCALIZATIONS, capturedLocalization, tx);
+          await db.insertWithId<Locale>(TABLE_LOCALES, capturedLocale, tx);
+          const existing = await selectByIds<Localization>(TABLE_LOCALIZATIONS, capturedText.map((r) => r.id), tx);
+          const rows = capturedText.filter((r) => existing.has(r.id) && r.id !== capturedLocalization.id);
+          if (rows.length > 0) await db.updateRows<Localization>(TABLE_LOCALIZATIONS, rows as Localization[], tx);
         });
       }
     )
@@ -104,22 +122,7 @@ export async function create(name: string): Promise<CreateLocaleResult> {
 // ============================================================================
 
 export async function updateMany(oldLocales: Locale[], newLocales: Locale[]): Promise<Locale[]> {
-  if (oldLocales.some((l) => l.is_system_created)) throw new Error('Cannot update a system locale');
-  const results = await db.updateRows<Locale>(TABLE_LOCALES, newLocales);
-
-  registerUndoable(
-    new Undoable(
-      oldLocales.length > 1 ? 'Update locales' : 'Update locale',
-      async () => {
-        await db.updateRows(TABLE_LOCALES, oldLocales);
-      },
-      async () => {
-        await db.updateRows(TABLE_LOCALES, newLocales);
-      }
-    )
-  );
-
-  return results;
+  return updateRowsTracked<Locale>(TABLE_LOCALES, oldLocales, newLocales, oldLocales.length > 1 ? 'Update locales' : 'Update locale');
 }
 
 export async function updateOne(oldLocale: Locale, newLocale: Locale): Promise<Locale> {
@@ -133,67 +136,78 @@ export async function updateOne(oldLocale: Locale, newLocale: Locale): Promise<L
 
 export async function remove(localeId: number): Promise<void> {
   const locale = await db.selectById<Locale>(TABLE_LOCALES, localeId);
-  if (!locale) throw new Error(`Locale ${localeId} not found`);
-  if (locale.is_system_created) throw new Error('Cannot delete a system locale');
-
-  // Capture localization for undo
-  const localization = locale.localized_name
-    ? await db.selectById<Localization>(TABLE_LOCALIZATIONS, locale.localized_name)
-    : null;
 
   // Check if this is the principal locale
   const principals = await db.select<LocalePrincipal>(
     TABLE_LOCALE_PRINCIPAL,
     query<LocalePrincipal>().build()
   );
-  const wasPrincipal = principals.length > 0 && principals[0].principal === localeId;
+  const principalId = principals.length > 0 ? principals[0].principal : null;
+  checkLocaleDeletable(locale, localeId, principalId);
+
+  // Capture the locale's name localization and all text in this locale, for undo.
+  // Deleting a locale drops its columns, so the text would otherwise be lost.
+  const columns = localeIdToColumns(localeId).all;
+  const localization = locale.localized_name
+    ? await db.selectById<Localization>(TABLE_LOCALIZATIONS, locale.localized_name)
+    : null;
+  let capturedText = await captureLocaleText(columns);
 
   await deleteInternal(localeId);
 
   const capturedLocale = { ...locale };
   const capturedLocalization = localization ? { ...localization } : null;
-  const capturedWasPrincipal = wasPrincipal;
 
   registerUndoable(
     new Undoable(
       `Delete locale "${locale.name}"`,
       async () => {
-        // Use transaction to restore atomically
+        // The code may have been taken since
+        checkLocaleCodeAvailable(capturedLocale.name, await getAll(), capturedLocale.id);
         await db.transaction(async (tx) => {
-          // Restore localization first (locale references it)
-          if (capturedLocalization) {
-            await db.insertWithId<Localization>(TABLE_LOCALIZATIONS, capturedLocalization, tx);
-          }
-          // Restore locale
-          await db.insertWithId<Locale>(TABLE_LOCALES, capturedLocale, tx);
-          // Re-add all 24 locale form columns
-          const columns = localeIdToColumns(capturedLocale.id);
-          for (const col of columns.all) {
+          // Columns first: the captured rows include this locale's columns
+          for (const col of columns) {
             await db.addColumn(TABLE_LOCALIZATIONS, col, 'TEXT', tx);
           }
-          // Restore principal if it was principal before
-          if (capturedWasPrincipal) {
-            const principals = await db.select<LocalePrincipal>(
-              TABLE_LOCALE_PRINCIPAL,
-              query<LocalePrincipal>().build(),
-              tx
-            );
-            if (principals.length > 0) {
-              await db.updatePartial<LocalePrincipal>(
-                TABLE_LOCALE_PRINCIPAL,
-                principals[0].id,
-                { principal: capturedLocale.id },
-                tx
-              );
-            }
+          if (capturedLocalization) {
+            await bringUpToDate(TABLE_LOCALIZATIONS, [capturedLocalization], tx, { localeIds: [capturedLocale.id] });
+            await db.insertWithId<Localization>(TABLE_LOCALIZATIONS, capturedLocalization, tx);
           }
+          await db.insertWithId<Locale>(TABLE_LOCALES, capturedLocale, tx);
+          // Put the text back (rows deleted since are skipped)
+          const existing = await selectByIds<Localization>(TABLE_LOCALIZATIONS, capturedText.map((r) => r.id), tx);
+          const rows = capturedText.filter((r) => existing.has(r.id) && r.id !== capturedLocalization?.id);
+          if (rows.length > 0) await db.updateRows<Localization>(TABLE_LOCALIZATIONS, rows as Localization[], tx);
         });
       },
       async () => {
+        capturedText = await captureLocaleText(columns);
         await deleteInternal(capturedLocale.id);
       }
     )
   );
+}
+
+/** Every localization's non-empty text in the given locale columns, as partial rows. */
+async function captureLocaleText(columns: readonly string[]): Promise<Array<Partial<Localization> & { id: number }>> {
+  // Only rows with text in one of these columns
+  let filter = query<Localization>().where(columns[0] as keyof Localization).isNotNull();
+  for (const col of columns.slice(1)) filter = filter.or(col as keyof Localization).isNotNull();
+  const all = await db.select<Localization>(TABLE_LOCALIZATIONS, filter.build());
+  const rows: Array<Partial<Localization> & { id: number }> = [];
+  for (const loc of all) {
+    const row: Record<string, unknown> = { id: loc.id };
+    let hasText = false;
+    for (const col of columns) {
+      const value = (loc as Record<string, unknown>)[col];
+      if (value !== null && value !== undefined && value !== '') {
+        row[col] = value;
+        hasText = true;
+      }
+    }
+    if (hasText) rows.push(row as Partial<Localization> & { id: number });
+  }
+  return rows;
 }
 
 
@@ -235,4 +249,24 @@ async function deleteInternal(localeId: number): Promise<void> {
       await db.delete(TABLE_LOCALIZATIONS, locale.localized_name, tx);
     }
   });
+}
+
+/** A locale code not yet in use, to pre-fill a "new locale" form ("New Locale", "New Locale 2", ...). */
+export async function suggestNewName(base = 'New Locale'): Promise<string> {
+  const taken = new Set((await getAll()).map((l) => l.name.trim().toLowerCase()));
+  if (!taken.has(base.toLowerCase())) return base;
+  let n = 2;
+  while (taken.has(`${base} ${n}`.toLowerCase())) n++;
+  return `${base} ${n}`;
+}
+
+/**
+ * Undo/redo restores a locale's own earlier code, which may predate the format rules,
+ * so only check that no other locale has taken it since.
+ */
+function checkLocaleCodeAvailable(code: string, existing: Locale[], selfId: number): void {
+  const key = code.trim().toLowerCase();
+  if (existing.some((l) => l.id !== selfId && l.name.trim().toLowerCase() === key)) {
+    throw new DataRuleError(`Locale "${code.trim()}" already exists`);
+  }
 }

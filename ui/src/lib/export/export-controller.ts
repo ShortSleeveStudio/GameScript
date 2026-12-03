@@ -10,6 +10,7 @@
 
 import { writable, type Readable } from 'svelte/store';
 import { bridge } from '$lib/api/bridge.js';
+import { checkLocaleFileName, checkWorkspaceRelativePath } from '@gamescript/shared';
 import { snapshotExport } from '$lib/crud';
 import { SnapshotDataFetcher } from './snapshot-data-fetcher.js';
 import { serializeSnapshot } from './snapshot-serializer.js';
@@ -136,6 +137,11 @@ export class ExportController {
 
       // Fetch localized names for all locales using primary locale
       const localizedNames = await snapshotExport.getLocaleLocalizedNames(locales, primaryLocaleId);
+
+      // The path and locale codes come from the database: check them before writing files
+      // (values stored before these rules existed, or written by another client, are not trusted)
+      checkWorkspaceRelativePath('Snapshot output path', outputPath);
+      for (const locale of locales) checkLocaleFileName(locale.name);
 
       // Ensure output directories exist
       await bridge.makeDirectory(outputPath);

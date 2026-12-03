@@ -6,19 +6,42 @@
  */
 
 import { db } from '$lib/db';
+import { deleteGraphSelection } from './crud-graph.js';
+import { relayoutIfAuto, registerUndoableWithLayout } from './crud-layout.js';
 import { bridge } from '$lib/api/bridge';
 import { registerUndoable, Undoable } from '$lib/undo';
 import {
   query,
+  checkConversationWritable,
+  checkNodePosition,
+  checkNodesDeletable,
+  type Conversation,
+  type TransactionContext,
   type Node,
   type Edge,
   type NodeProperty,
   type Localization,
+  TABLE_CONVERSATIONS,
   TABLE_NODES,
   TABLE_EDGES,
   TABLE_LOCALIZATIONS,
   TABLE_NODE_PROPERTIES,
+  DB_DEFAULT_ACTOR_ID,
+  DB_DEFAULT_LOCALE_ID,
+  localeIdToColumns,
+  DataRuleError,
+  NODE_TYPE_DIALOGUE,
+  NODE_TYPE_LOGIC,
+  NODE_TYPE_ROOT,
+  TABLE_ACTORS,
 } from '@gamescript/shared';
+import {
+  selectByIds,
+  validateConversationsWritable,
+  validateReferences,
+  validateRestore,
+} from './crud-rules.js';
+import { updateRowsTracked } from './crud-common.js';
 
 // ============================================================================
 // Read
@@ -42,8 +65,9 @@ export async function getByParent(conversationId: number): Promise<Node[]> {
 
 export interface CreateNodeParams {
   conversationId: number;
-  position_x: number;
-  position_y: number;
+  /** Omit both to place the node after the conversation's existing nodes */
+  position_x?: number;
+  position_y?: number;
   voiceText?: string;
   responseText?: string;
   actor?: number | null;
@@ -59,16 +83,78 @@ export interface CreateNodeResult {
 // Create
 // ============================================================================
 
+/**
+ * A node's text localization. It is owned by the node (system-created, so it cannot be
+ * deleted on its own), and initial text is written to the source-language (x-source) form.
+ */
+function nodeTextLocalization(conversationId: number, text: string | undefined): Omit<Localization, 'id'> {
+  const row: Record<string, unknown> = { parent: conversationId, name: null, is_system_created: true };
+  if (text !== undefined) row[localeIdToColumns(DB_DEFAULT_LOCALE_ID).default] = text;
+  return row as Omit<Localization, 'id'>;
+}
+
 export async function create(params: CreateNodeParams): Promise<CreateNodeResult> {
   const results = await createMany([params]);
   return results[0];
 }
 
+/** Distance between nodes placed by default (matches the Graph's spacing for new nodes). */
+const NEW_NODE_SPACING = 350;
+
+/**
+ * Positions for `count` new nodes with no position given: one row past the conversation's
+ * existing nodes, along the layout direction (below for vertical, to the right otherwise),
+ * spread across it.
+ */
+async function defaultPositions(conversationId: number, count: number): Promise<Array<{ x: number; y: number }>> {
+  const conversation = await db.selectById<Conversation>(TABLE_CONVERSATIONS, conversationId);
+  const nodes = await getByParent(conversationId);
+  const vertical = Boolean(conversation?.is_layout_vertical);
+  const xs = nodes.map((n) => n.position_x);
+  const ys = nodes.map((n) => n.position_y);
+  const minX = xs.length > 0 ? Math.min(...xs) : 0;
+  const minY = ys.length > 0 ? Math.min(...ys) : 0;
+  const maxX = xs.length > 0 ? Math.max(...xs) : -NEW_NODE_SPACING;
+  const maxY = ys.length > 0 ? Math.max(...ys) : -NEW_NODE_SPACING;
+  return Array.from({ length: count }, (_, i) =>
+    vertical
+      ? { x: minX + i * NEW_NODE_SPACING, y: maxY + NEW_NODE_SPACING }
+      : { x: maxX + NEW_NODE_SPACING, y: minY + i * NEW_NODE_SPACING }
+  );
+}
+
 /**
  * Create multiple nodes in a single transaction with unified undo.
+ * Nodes without a position are placed after the conversation's existing nodes; in an
+ * auto-layout conversation the layout then places connected nodes.
  */
 export async function createMany(paramsList: CreateNodeParams[]): Promise<CreateNodeResult[]> {
   if (paramsList.length === 0) return [];
+
+  // Fill in default positions per conversation
+  const unplacedByConversation = new Map<number, CreateNodeParams[]>();
+  for (const params of paramsList) {
+    if (params.position_x === undefined || params.position_y === undefined) {
+      const list = unplacedByConversation.get(params.conversationId) ?? [];
+      list.push(params);
+      unplacedByConversation.set(params.conversationId, list);
+    }
+  }
+  const placed = new Map<CreateNodeParams, { x: number; y: number }>();
+  for (const [conversationId, list] of unplacedByConversation) {
+    const positions = await defaultPositions(conversationId, list.length);
+    list.forEach((params, i) => placed.set(params, positions[i]));
+  }
+  paramsList = paramsList.map((params) => {
+    const position = placed.get(params);
+    return position ? { ...params, position_x: position.x, position_y: position.y } : params;
+  });
+
+  const conversationIds = new Set(paramsList.map((p) => p.conversationId));
+  const conversations = await selectByIds<Conversation>(TABLE_CONVERSATIONS, conversationIds);
+  for (const id of conversationIds) checkConversationWritable(conversations.get(id) ?? null, id);
+  await validateReferences(TABLE_ACTORS, paramsList.map((p) => p.actor), 'Actor');
+  for (const params of paramsList) checkNodePosition(params);
 
   const results: CreateNodeResult[] = [];
   const capturedNodes: Node[] = [];
@@ -76,14 +162,10 @@ export async function createMany(paramsList: CreateNodeParams[]): Promise<Create
 
   await db.transaction(async (tx) => {
     for (const params of paramsList) {
-      // 1. Create voice text localization
+      // 1. Create voice text localization (owned by the node; text goes in the source language)
       const voiceLoc = await db.insert<Localization>(
         TABLE_LOCALIZATIONS,
-        {
-          parent: params.conversationId,
-          name: params.voiceText ?? null,
-          is_system_created: params.voiceText === undefined,
-        },
+        nodeTextLocalization(params.conversationId, params.voiceText),
         tx
       );
       capturedLocalizations.push({ ...voiceLoc });
@@ -91,11 +173,7 @@ export async function createMany(paramsList: CreateNodeParams[]): Promise<Create
       // 2. Create response text localization
       const responseLoc = await db.insert<Localization>(
         TABLE_LOCALIZATIONS,
-        {
-          parent: params.conversationId,
-          name: params.responseText ?? null,
-          is_system_created: params.responseText === undefined,
-        },
+        nodeTextLocalization(params.conversationId, params.responseText),
         tx
       );
       capturedLocalizations.push({ ...responseLoc });
@@ -108,7 +186,7 @@ export async function createMany(paramsList: CreateNodeParams[]): Promise<Create
           type: 'dialogue',
           position_x: params.position_x,
           position_y: params.position_y,
-          actor: params.actor ?? null,
+          actor: params.actor ?? DB_DEFAULT_ACTOR_ID,
           voice_text: voiceLoc.id,
           ui_response_text: responseLoc.id,
           is_prevent_response: false,
@@ -128,7 +206,7 @@ export async function createMany(paramsList: CreateNodeParams[]): Promise<Create
   });
 
   // Register single undo for all nodes
-  registerUndoable(
+  registerUndoableWithLayout(paramsList.map((p) => p.conversationId), 
     new Undoable(
       `Create ${paramsList.length} node${paramsList.length === 1 ? '' : 's'}`,
       async () => {
@@ -137,6 +215,7 @@ export async function createMany(paramsList: CreateNodeParams[]): Promise<Create
       },
       async () => {
         // Redo: restore all nodes and localizations
+        await validateRestore({ localizations: capturedLocalizations, nodes: capturedNodes });
         await db.transaction(async (tx) => {
           await db.insertMany<Localization>(TABLE_LOCALIZATIONS, capturedLocalizations, tx);
           await db.insertMany<Node>(TABLE_NODES, capturedNodes, tx);
@@ -145,6 +224,7 @@ export async function createMany(paramsList: CreateNodeParams[]): Promise<Create
     )
   );
 
+  await relayoutIfAuto(paramsList.map((p) => p.conversationId));
   return results;
 }
 
@@ -166,140 +246,108 @@ export async function createMany(paramsList: CreateNodeParams[]): Promise<Create
  * Root nodes cannot have their type changed.
  */
 export async function updateType(nodeId: number, newType: 'dialogue' | 'logic'): Promise<void> {
-  // Capture current state for undo
-  let oldNode: Node | null = null;
+  if (newType !== NODE_TYPE_DIALOGUE.name && newType !== NODE_TYPE_LOGIC.name) {
+    throw new DataRuleError(`Node type can only change to dialogue or logic, not "${String(newType)}"`);
+  }
+  const existing = await db.selectById<Node>(TABLE_NODES, nodeId);
+  if (!existing || existing.type === newType || existing.type === NODE_TYPE_ROOT.name) return;
+  await validateConversationsWritable([existing.parent]);
+
+  type TypeColumns = Pick<Node, 'id' | 'type' | 'voice_text' | 'ui_response_text'>;
+  const typeColumns = (n: Node): TypeColumns => ({
+    id: n.id,
+    type: n.type,
+    voice_text: n.voice_text,
+    ui_response_text: n.ui_response_text,
+  });
+
+  /**
+   * Switch the node between two states. The node's references are changed before its old
+   * localizations are deleted: on PostgreSQL the foreign keys cascade, so deleting a
+   * localization the node still points at would delete the node.
+   */
+  async function apply(
+    to: TypeColumns,
+    removeLocalizations: Localization[],
+    addLocalizations: Localization[],
+    tx: TransactionContext
+  ): Promise<void> {
+    if (addLocalizations.length > 0) {
+      await db.insertMany<Localization>(TABLE_LOCALIZATIONS, addLocalizations, tx);
+    }
+    await db.updateRows<Node>(TABLE_NODES, [to as Node], tx);
+    if (removeLocalizations.length > 0) {
+      await db.delete(TABLE_LOCALIZATIONS, removeLocalizations.map((l) => l.id), tx);
+    }
+  }
+
+  let before: TypeColumns | null = null;
+  let after: TypeColumns | null = null;
   const oldLocalizations: Localization[] = [];
-  let newNode: Node;
-  let newLocalizations: Localization[] = [];
+  const newLocalizations: Localization[] = [];
 
   await db.transaction(async (tx) => {
     const node = await db.selectById<Node>(TABLE_NODES, nodeId, tx);
-    if (!node || node.type === newType || node.type === 'root') return;
+    if (!node || node.type === newType || node.type === NODE_TYPE_ROOT.name) return;
+    before = typeColumns(node);
 
-    oldNode = { ...node };
+    const stored = await selectByIds<Localization>(
+      TABLE_LOCALIZATIONS,
+      [node.voice_text, node.ui_response_text],
+      tx
+    );
+    oldLocalizations.push(...[...stored.values()].map((l) => ({ ...l })));
 
-    if (node.voice_text) {
-      const loc = await db.selectById<Localization>(TABLE_LOCALIZATIONS, node.voice_text, tx);
-      if (loc) oldLocalizations.push({ ...loc });
-    }
-    if (node.ui_response_text) {
-      const loc = await db.selectById<Localization>(TABLE_LOCALIZATIONS, node.ui_response_text, tx);
-      if (loc) oldLocalizations.push({ ...loc });
-    }
-
-    if (newType === 'logic') {
-      // Delete localizations
-      if (oldLocalizations.length > 0) {
-        await db.delete(TABLE_LOCALIZATIONS, oldLocalizations.map(l => l.id), tx);
-      }
-      // Update node
-      newNode = {
-        ...node,
-        type: 'logic',
-        voice_text: null,
-        ui_response_text: null,
-      };
-      await db.updateRows<Node>(TABLE_NODES, [newNode], tx);
+    if (newType === NODE_TYPE_LOGIC.name) {
+      after = { id: node.id, type: NODE_TYPE_LOGIC.name, voice_text: null, ui_response_text: null };
+      await apply(after, oldLocalizations, [], tx);
     } else {
-      // Create new localizations
-      const voiceLoc = await db.insert<Localization>(
-        TABLE_LOCALIZATIONS,
-        {
-          parent: node.parent,
-          name: null,
-          is_system_created: true,
-        },
-        tx
-      );
-      const responseLoc = await db.insert<Localization>(
-        TABLE_LOCALIZATIONS,
-        {
-          parent: node.parent,
-          name: null,
-          is_system_created: true,
-        },
-        tx
-      );
-      newLocalizations = [{ ...voiceLoc }, { ...responseLoc }];
-
-      // Update node
-      newNode = {
-        ...node,
-        type: 'dialogue',
-        voice_text: voiceLoc.id,
-        ui_response_text: responseLoc.id,
+      for (let i = 0; i < 2; i++) {
+        const loc = await db.insert<Localization>(
+          TABLE_LOCALIZATIONS,
+          { parent: node.parent, name: null, is_system_created: true },
+          tx
+        );
+        newLocalizations.push({ ...loc });
+      }
+      after = {
+        id: node.id,
+        type: NODE_TYPE_DIALOGUE.name,
+        voice_text: newLocalizations[0].id,
+        ui_response_text: newLocalizations[1].id,
       };
-      await db.updateRows<Node>(TABLE_NODES, [newNode], tx);
+      await db.updateRows<Node>(TABLE_NODES, [after as Node], tx);
+      if (oldLocalizations.length > 0) {
+        await db.delete(TABLE_LOCALIZATIONS, oldLocalizations.map((l) => l.id), tx);
+      }
     }
   });
 
-  // If node wasn't found or type was already correct, don't register undo
-  if (!oldNode) return;
+  // Node wasn't found or type was already correct
+  if (!before || !after) return;
+  const capturedBefore: TypeColumns = before;
+  const capturedAfter: TypeColumns = after;
 
-  // Capture for closure (cast to non-null since we checked above)
-  const capturedOldNode: Node = oldNode as Node;
-  const capturedOldLocalizations = oldLocalizations.map(l => ({ ...l }));
-  const capturedNewNode: Node = newNode! as Node;
-  const capturedNewLocalizations = newLocalizations.map(l => ({ ...l }));
-
-  // Register undo
-  registerUndoable(
+  registerUndoableWithLayout([existing.parent], 
     new Undoable(
       'Change node type',
       async () => {
-        await db.transaction(async (tx) => {
-          // Delete new localizations if they were created
-          if (capturedNewLocalizations.length > 0) {
-            await db.delete(TABLE_LOCALIZATIONS, capturedNewLocalizations.map(l => l.id), tx);
-          }
-          // Restore old localizations with their original IDs
-          if (capturedOldLocalizations.length > 0) {
-            for (const loc of capturedOldLocalizations) {
-              await db.insertWithId<Localization>(TABLE_LOCALIZATIONS, loc, tx);
-            }
-          }
-          // Restore old node state
-          await db.updateRows<Node>(TABLE_NODES, [capturedOldNode], tx);
-        });
+        await validateConversationsWritable([existing.parent]);
+        await validateRestore({ localizations: oldLocalizations });
+        await db.transaction((tx) => apply(capturedBefore, newLocalizations, oldLocalizations, tx));
       },
       async () => {
-        await db.transaction(async (tx) => {
-          // Delete old localizations if they existed
-          if (capturedOldLocalizations.length > 0) {
-            await db.delete(TABLE_LOCALIZATIONS, capturedOldLocalizations.map(l => l.id), tx);
-          }
-          // Restore new localizations with their original IDs
-          if (capturedNewLocalizations.length > 0) {
-            for (const loc of capturedNewLocalizations) {
-              await db.insertWithId<Localization>(TABLE_LOCALIZATIONS, loc, tx);
-            }
-          }
-          // Restore new node state
-          await db.updateRows<Node>(TABLE_NODES, [capturedNewNode], tx);
-        });
+        await validateConversationsWritable([existing.parent]);
+        await validateRestore({ localizations: newLocalizations });
+        await db.transaction((tx) => apply(capturedAfter, oldLocalizations, newLocalizations, tx));
       }
     )
   );
+  await relayoutIfAuto([existing.parent]);
 }
 
 export async function updateMany(oldNodes: Node[], newNodes: Node[], skipUndo: boolean = false): Promise<Node[]> {
-  const results = await db.updateRows<Node>(TABLE_NODES, newNodes);
-
-  if (!skipUndo) {
-    registerUndoable(
-      new Undoable(
-        oldNodes.length > 1 ? 'Update nodes' : 'Update node',
-        async () => {
-          await db.updateRows(TABLE_NODES, oldNodes);
-        },
-        async () => {
-          await db.updateRows(TABLE_NODES, newNodes);
-        }
-      )
-    );
-  }
-
-  return results;
+  return updateRowsTracked<Node>(TABLE_NODES, oldNodes, newNodes, oldNodes.length > 1 ? 'Update nodes' : 'Update node', { skipUndo });
 }
 
 export async function updateOne(oldNode: Node, newNode: Node): Promise<Node> {
@@ -312,181 +360,22 @@ export async function updateOne(oldNode: Node, newNode: Node): Promise<Node> {
 // ============================================================================
 
 export async function remove(nodeId: number): Promise<void> {
-  // Capture all data before deletion for undo
   const node = await db.selectById<Node>(TABLE_NODES, nodeId);
   if (!node) throw new Error(`Node ${nodeId} not found`);
-
-  const edges = await db.select<Edge>(
-    TABLE_EDGES,
-    query<Edge>().where('source').eq(nodeId).or('target').eq(nodeId).build()
-  );
-
-  const properties = await db.select<NodeProperty>(
-    TABLE_NODE_PROPERTIES,
-    query<NodeProperty>().where('parent').eq(nodeId).build()
-  );
-
-  const localizations: Localization[] = [];
-  if (node.voice_text) {
-    const loc = await db.selectById<Localization>(TABLE_LOCALIZATIONS, node.voice_text);
-    if (loc) localizations.push(loc);
-  }
-  if (node.ui_response_text) {
-    const loc = await db.selectById<Localization>(TABLE_LOCALIZATIONS, node.ui_response_text);
-    if (loc) localizations.push(loc);
-  }
-
-  // Delete cascade
-  await deleteInternal(nodeId);
-
-  // Capture for closure
-  const capturedNode = { ...node };
-  const capturedEdges = edges.map(e => ({ ...e }));
-  const capturedProperties = properties.map(p => ({ ...p }));
-  const capturedLocalizations = localizations.map(l => ({ ...l }));
-
-  registerUndoable(
-    new Undoable(
-      'Delete node',
-      async () => {
-        // Restore in order: localizations, node, edges, properties
-        // Use transaction to batch all inserts and trigger single notification
-        await db.transaction(async (tx) => {
-          await db.insertMany<Localization>(TABLE_LOCALIZATIONS, capturedLocalizations, tx);
-          await db.insertWithId<Node>(TABLE_NODES, capturedNode, tx);
-          await db.insertMany<Edge>(TABLE_EDGES, capturedEdges, tx);
-          await db.insertMany<NodeProperty>(TABLE_NODE_PROPERTIES, capturedProperties, tx);
-        });
-      },
-      async () => {
-        await deleteInternal(capturedNode.id);
-      }
-    )
-  );
+  // Same path as deleting from the graph: removes the node's code, edges, properties and
+  // text, with one undo step
+  await deleteGraphSelection([node], []);
 }
 
 export async function removeMany(nodeIds: number[]): Promise<void> {
   if (nodeIds.length === 0) return;
-
-  // Capture all data before deletion for undo
-  const nodes = await db.select<Node>(
-    TABLE_NODES,
-    query<Node>().where('id').in(nodeIds).build()
-  );
-
-  const edges = await db.select<Edge>(
-    TABLE_EDGES,
-    query<Edge>().where('source').in(nodeIds).or('target').in(nodeIds).build()
-  );
-
-  const properties = await db.select<NodeProperty>(
-    TABLE_NODE_PROPERTIES,
-    query<NodeProperty>().where('parent').in(nodeIds).build()
-  );
-
-  const localizationIds: number[] = [];
-  for (const node of nodes) {
-    if (node.voice_text) localizationIds.push(node.voice_text);
-    if (node.ui_response_text) localizationIds.push(node.ui_response_text);
-  }
-
-  const localizations = localizationIds.length > 0
-    ? await db.select<Localization>(
-        TABLE_LOCALIZATIONS,
-        query<Localization>().where('id').in(localizationIds).build()
-      )
-    : [];
-
-  // Delete cascade
-  await deleteManyInternal(nodeIds);
-
-  // Capture for closure
-  const capturedNodes = nodes.map(n => ({ ...n }));
-  const capturedEdges = edges.map(e => ({ ...e }));
-  const capturedProperties = properties.map(p => ({ ...p }));
-  const capturedLocalizations = localizations.map(l => ({ ...l }));
-
-  registerUndoable(
-    new Undoable(
-      `Delete ${nodeIds.length} node${nodeIds.length === 1 ? '' : 's'}`,
-      async () => {
-        // Restore in order: localizations, nodes, edges, properties
-        // Use transaction to batch all inserts and trigger single notification
-        await db.transaction(async (tx) => {
-          await db.insertMany<Localization>(TABLE_LOCALIZATIONS, capturedLocalizations, tx);
-          await db.insertMany<Node>(TABLE_NODES, capturedNodes, tx);
-          await db.insertMany<Edge>(TABLE_EDGES, capturedEdges, tx);
-          await db.insertMany<NodeProperty>(TABLE_NODE_PROPERTIES, capturedProperties, tx);
-        });
-      },
-      async () => {
-        await deleteManyInternal(capturedNodes.map(n => n.id));
-      }
-    )
-  );
-}
-
-// ============================================================================
-// Restore (for undo - no undo registration)
-// ============================================================================
-
-export async function restore(
-  node: Node,
-  voiceTextLocalization: Localization | null,
-  responseTextLocalization: Localization | null
-): Promise<void> {
-  await db.transaction(async (tx) => {
-    if (voiceTextLocalization) {
-      await db.insertWithId<Localization>(TABLE_LOCALIZATIONS, voiceTextLocalization, tx);
-    }
-    if (responseTextLocalization) {
-      await db.insertWithId<Localization>(TABLE_LOCALIZATIONS, responseTextLocalization, tx);
-    }
-    await db.insertWithId<Node>(TABLE_NODES, node, tx);
-  });
+  const nodes = [...(await selectByIds<Node>(TABLE_NODES, nodeIds)).values()];
+  await deleteGraphSelection(nodes, []);
 }
 
 // ============================================================================
 // Internal helpers (no undo registration)
 // ============================================================================
-
-async function deleteInternal(nodeId: number): Promise<void> {
-  await db.transaction(async (tx) => {
-    const node = await db.selectById<Node>(TABLE_NODES, nodeId, tx);
-    if (!node) return;
-
-    // Delete edges
-    const edges = await db.select<Edge>(
-      TABLE_EDGES,
-      query<Edge>().where('source').eq(nodeId).or('target').eq(nodeId).build(),
-      tx
-    );
-    if (edges.length > 0) {
-      await db.delete(TABLE_EDGES, edges.map(e => e.id), tx);
-    }
-
-    // Delete properties
-    const properties = await db.select<NodeProperty>(
-      TABLE_NODE_PROPERTIES,
-      query<NodeProperty>().where('parent').eq(nodeId).build(),
-      tx
-    );
-    if (properties.length > 0) {
-      await db.delete(TABLE_NODE_PROPERTIES, properties.map(p => p.id), tx);
-    }
-
-    // Delete node
-    await db.delete(TABLE_NODES, nodeId, tx);
-
-    // Delete localizations
-    const localizationIds: number[] = [];
-    if (node.voice_text) localizationIds.push(node.voice_text);
-    if (node.ui_response_text) localizationIds.push(node.ui_response_text);
-    if (localizationIds.length > 0) {
-      await db.delete(TABLE_LOCALIZATIONS, localizationIds, tx);
-    }
-  });
-}
 
 async function deleteManyInternal(nodeIds: number[]): Promise<void> {
   if (nodeIds.length === 0) return;

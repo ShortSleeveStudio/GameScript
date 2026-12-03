@@ -8,7 +8,7 @@
 
 import { db, TABLE_SNAPSHOT_OUTPUT_PATH } from '$lib/db';
 import { registerUndoable, Undoable } from '$lib/undo';
-import type { SnapshotOutputPath } from '@gamescript/shared';
+import { checkWorkspaceRelativePath, type SnapshotOutputPath } from '@gamescript/shared';
 
 /** The singleton row ID (always 1, created during schema initialization) */
 const SINGLETON_ID = 1;
@@ -24,6 +24,7 @@ const SINGLETON_ID = 1;
  * @param outputPath - The path where snapshot files should be exported
  */
 export async function setSnapshotOutputPath(outputPath: string): Promise<void> {
+    checkWorkspaceRelativePath('Snapshot output path', outputPath);
     // Get the current value for undo
     const currentRow = await db.selectById<SnapshotOutputPath>(TABLE_SNAPSHOT_OUTPUT_PATH, SINGLETON_ID);
     const oldValue = currentRow?.value ?? null;

@@ -7,12 +7,14 @@
 import {
   type Conversation,
   type ConversationTagValue,
+  TABLE_CONVERSATION_TAG_CATEGORIES,
   TABLE_CONVERSATION_TAG_VALUES,
   TABLE_CONVERSATIONS,
 } from '@gamescript/shared';
 import { createTagValueCrud } from './crud-tag-factory.js';
 
 const crud = createTagValueCrud<ConversationTagValue, Conversation>({
+  categoryTable: TABLE_CONVERSATION_TAG_CATEGORIES,
   valueTable: TABLE_CONVERSATION_TAG_VALUES,
   entityTable: TABLE_CONVERSATIONS,
 });
@@ -23,4 +25,5 @@ export const getByCategory = crud.getByCategory;
 export const create = crud.create;
 export const updateMany = crud.updateMany;
 export const updateOne = crud.updateOne;
+export const getRemovalImpact = crud.getRemovalImpact;
 export const remove = crud.remove;

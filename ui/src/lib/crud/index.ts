@@ -23,3 +23,4 @@ export { DbRowContainer, getRowContainerFetcher, type DbRowContainerFetcher } fr
 
 // Tag CRUD factory types (for UI component type annotations)
 export type { TagCategoryCrud, TagValueCrud } from './crud-tag-factory.js';
+export { setConversationLaidOutByView } from './crud-layout.js';

@@ -140,6 +140,12 @@ function clearConnectionConfig(): void {
 // Bridge Integration
 // ============================================================================
 
+/**
+ * Increments on every connect and disconnect, including a switch from one database to
+ * another. State recorded against a connection (e.g. undo history) resets when it changes.
+ */
+export const connectionEpoch = writable(0);
+
 // Callback for when connection is established
 let onConnectedCallback: ((type: DatabaseType) => void) | null = null;
 
@@ -153,6 +159,7 @@ export function initConnectionStores(onConnected?: (type: DatabaseType) => void)
 
     // Listen for connection events from the extension
     bridge.on('connected', (type: DatabaseType) => {
+        connectionEpoch.update((n) => n + 1);
         dbConnected.set(true);
         dbType.set(type);
         isConnecting.set(false);
@@ -173,6 +180,7 @@ export function initConnectionStores(onConnected?: (type: DatabaseType) => void)
     });
 
     bridge.on('disconnected', () => {
+        connectionEpoch.update((n) => n + 1);
         dbConnected.set(false);
         dbType.set(null);
         isConnecting.set(false);

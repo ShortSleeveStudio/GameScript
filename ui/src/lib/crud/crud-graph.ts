@@ -14,6 +14,7 @@
  */
 
 import { db } from '$lib/db';
+import { relayoutIfAuto, registerUndoableWithLayout } from './crud-layout.js';
 import { registerUndoable, Undoable } from '$lib/undo';
 import { bridge } from '$lib/api/bridge';
 import {
@@ -22,15 +23,17 @@ import {
   type Edge,
   type NodeProperty,
   type Localization,
-  type CodeTemplateType,
   TABLE_NODES,
   TABLE_EDGES,
   TABLE_LOCALIZATIONS,
   TABLE_NODE_PROPERTIES,
   getMethodNameForTemplate,
+  checkNodesDeletable,
   METHOD_TYPE_CONDITION,
   METHOD_TYPE_ACTION,
 } from '@gamescript/shared';
+import { selectByIds, validateRestore } from './crud-rules.js';
+import { getCodeTemplate } from './crud-code-template.js';
 
 /**
  * Delete nodes and edges from a graph selection with unified undo support.
@@ -42,15 +45,24 @@ import {
  *
  * @param nodes - Nodes to delete (clones with current data)
  * @param edges - Edges to delete (clones with current data) - may overlap with connected edges
- * @param codeTemplate - The code template for file operations (captured at delete time for undo/redo)
+ *
+ * Code methods are deleted using the project's stored code template (captured for undo/redo).
  */
 export async function deleteGraphSelection(
   nodes: Node[],
-  edges: Edge[],
-  codeTemplate: CodeTemplateType
+  edges: Edge[]
 ): Promise<void> {
   // Early exit if nothing to delete
   if (nodes.length === 0 && edges.length === 0) return;
+
+  const codeTemplate = await getCodeTemplate();
+
+  // Work only from the stored rows: the caller's copies decide nothing (which text,
+  // code and undo data go with a node all come from the database)
+  nodes = [...(await selectByIds<Node>(TABLE_NODES, nodes.map((n) => n.id))).values()];
+  edges = [...(await selectByIds<Edge>(TABLE_EDGES, edges.map((e) => e.id))).values()];
+  if (nodes.length === 0 && edges.length === 0) return;
+  checkNodesDeletable(nodes);
 
   // Use a map to merge explicit edges with connected edges (handles duplicates)
   const edgeIdMap: Map<number, Edge> = new Map();
@@ -187,11 +199,18 @@ export async function deleteGraphSelection(
   const description = `Delete ${parts.join(' and ')}`;
 
   // Register unified undo/redo
-  registerUndoable(
+  registerUndoableWithLayout([...capturedNodes.map((n) => n.parent), ...capturedEdges.map((e) => e.parent)], 
     new Undoable(
       description,
       // Undo: restore everything in reverse order
       async () => {
+        await validateRestore({
+          localizations: capturedLocalizations,
+          nodes: capturedNodes,
+          edges: capturedEdges,
+          nodeProperties: capturedProperties,
+        });
+
         // Restore code methods first
         for (const [nodeId, codeData] of capturedCodeMap) {
           if (codeData.conditionCode) {
@@ -256,4 +275,5 @@ export async function deleteGraphSelection(
       }
     )
   );
+  await relayoutIfAuto([...capturedNodes.map((n) => n.parent), ...capturedEdges.map((e) => e.parent)]);
 }

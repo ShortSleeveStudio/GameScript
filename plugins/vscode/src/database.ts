@@ -240,6 +240,24 @@ export class DatabaseManager {
     }
   }
 
+  /**
+   * Warn about rows that reference missing data. These predate foreign key enforcement;
+   * editing the reference on such a row will now fail until it points at a real row.
+   */
+  private async reportForeignKeyViolations(db: SqliteWrapper, filepath: string | undefined): Promise<void> {
+    try {
+      const rows = await db.all<{ table: string; parent: string }>('PRAGMA foreign_key_check');
+      if (rows.length === 0) return;
+      const summary = [...new Set(rows.map((r) => `${r.table} -> ${r.parent}`))].join(', ');
+      const message = `GameScript: ${rows.length} row(s) in ${filepath ?? 'the database'} reference missing data (${summary}).`;
+      console.warn(`[DatabaseManager] ${message}`);
+      const vscode = await import('vscode');
+      void vscode.window.showWarningMessage(message);
+    } catch (err) {
+      console.warn('[DatabaseManager] foreign_key_check failed:', err);
+    }
+  }
+
   // ==========================================================================
   // Leak Detection (Development Mode)
   // ==========================================================================
@@ -366,6 +384,12 @@ export class DatabaseManager {
         // Use DELETE journal mode so changes are written directly to the .db file
         // (makes the file visible to git immediately after commits)
         await this._sqliteDb.exec('PRAGMA journal_mode = DELETE');
+
+        // Enforce foreign keys (SQLite leaves them off by default), matching PostgreSQL.
+        // Existing rows are not re-checked by SQLite, so report any that already point at
+        // missing data rather than letting later edits fail without explanation.
+        await this._sqliteDb.exec('PRAGMA foreign_keys = ON');
+        await this.reportForeignKeyViolations(this._sqliteDb, config.filepath);
 
       } else if (config.type === 'postgres') {
         if (!config.host || !config.database || !config.user) {

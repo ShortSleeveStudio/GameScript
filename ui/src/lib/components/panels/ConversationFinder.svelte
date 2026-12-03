@@ -50,18 +50,12 @@
     type GridVisibilityHandle,
     type TagGridContext,
   } from '$lib/grid';
-  import { registerUndoable, Undoable } from '$lib/undo';
   import { conversations } from '$lib/crud';
   import { focusConversation } from '$lib/stores/focus.js';
   import { toastError, toastSuccess, toastWarning } from '$lib/stores/notifications.js';
   import { isDarkMode } from '$lib/stores/theme.js';
   import { IsLoadingStore } from '$lib/stores/is-loading.js';
-  import { conversationTagCategoriesTable, conversationTagValuesTable, codeTemplateTableView, getCodeTemplate } from '$lib/tables';
-  import type { CodeTemplateType } from '@gamescript/shared';
-  import {
-    graphLayoutAutoLayoutDefault,
-    graphLayoutVerticalDefault,
-  } from '$lib/stores/layout-defaults.js';
+  import { conversationTagCategoriesTable, conversationTagValuesTable } from '$lib/tables';
   import {
     EVENT_CF_FILTER_BY_PARENT,
     EVENT_DB_COLUMN_DELETING,
@@ -69,7 +63,6 @@
     type GridFilterByParentRequest,
     type DbColumnDeleting,
   } from '$lib/constants/events.js';
-  import { get } from 'svelte/store';  // Keep for graphLayoutAutoLayoutDefault and graphLayoutVerticalDefault
   import { Button, ToggleButton, DeleteConfirmationModal, GridToolbar, TableOptionsMenu, TagCategorySettingsPanel, PropertySettingsPanel } from '$lib/components/common';
   import { focusConversationTagCategory, focusedConversationTagCategory, focusPropertyTemplate, focusedPropertyTemplate } from '$lib/stores/focus.js';
   import { conversationTagCategories } from '$lib/crud';
@@ -129,8 +122,6 @@
   let visibilityHandle: GridVisibilityHandle | undefined;
 
   // Code template for file operations
-  let codeTemplateView = $derived(getCodeTemplate(codeTemplateTableView.rows));
-  let codeTemplate: CodeTemplateType = $derived((codeTemplateView?.data.value as CodeTemplateType) ?? 'unity');
 
   function getGridApi(): GridApi {
     return api!;
@@ -146,11 +137,8 @@
     await isLoading.wrapPromise(
       (async () => {
         try {
-          const conversation = await conversations.create({
-            name: 'New Conversation',
-            is_layout_auto: get(graphLayoutAutoLayoutDefault),
-            is_layout_vertical: get(graphLayoutVerticalDefault),
-          });
+          // Crud applies the default name and the user's layout preferences
+          const conversation = await conversations.create();
           focusConversation(conversation.id);
           toastSuccess('Conversation created');
         } catch (err) {
@@ -167,30 +155,18 @@
     // Capture whether this is a restore or a delete
     const isRestore = isDeletedVisible;
 
-    await isLoading.wrapPromise(markRowsDeleted(selectedConversations, !isRestore));
-
-    // Register undo/redo
-    registerUndoable(
-      new Undoable(
-        `conversation ${isRestore ? 'restoration' : 'deletion'}`,
-        isLoading.wrapFunction(async () => {
-          await markRowsDeleted(selectedConversations, isRestore);
-        }),
-        isLoading.wrapFunction(async () => {
-          await markRowsDeleted(selectedConversations, !isRestore);
-        })
-      )
-    );
-  }
-
-  async function markRowsDeleted(
-    conversationsToDelete: Conversation[],
-    shouldDelete: boolean
-  ): Promise<void> {
-    const oldRows = conversationsToDelete;
-    const newRows = conversationsToDelete.map(c => ({ ...c, is_deleted: shouldDelete }));
-    await conversations.updateMany(oldRows, newRows);
-    api?.refreshInfiniteCache();
+    // One undo entry; the grid refreshes after the change, its undo and its redo
+    try {
+      await isLoading.wrapPromise(
+        conversations.setDeleted(
+          selectedConversations.map((c) => c.id),
+          !isRestore,
+          () => api?.refreshInfiniteCache()
+        )
+      );
+    } catch (err) {
+      toastError(`Failed to ${isRestore ? 'restore' : 'delete'} conversations`, err);
+    }
   }
 
   async function handleDeleteForever(): Promise<void> {
@@ -204,7 +180,8 @@
         try {
           const skippedCodeIds: number[] = [];
           for (const conv of selectedConversations) {
-            const result = await conversations.permanentlyDelete(conv.id, codeTemplate);
+            // Confirmed in the delete-forever dialog
+            const result = await conversations.permanentlyDelete(conv.id, { confirmed: true });
             if (result.codeFileSkipped) skippedCodeIds.push(conv.id);
           }
 

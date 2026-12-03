@@ -8,7 +8,19 @@ import {
   PROPERTY_TYPE_INTEGER,
   PROPERTY_TYPE_DECIMAL,
   PROPERTY_TYPE_BOOLEAN,
+  TABLE_PROPERTY_TEMPLATES,
+  TABLE_NODE_PROPERTIES,
+  TABLE_CONVERSATION_PROPERTIES,
+  type NodeProperty,
+  type ConversationProperty,
+  DataRuleError,
+  coercePropertyValue,
+  propertyValueColumn,
+  type PropertyTemplate,
 } from '@gamescript/shared';
+import { validatePropertyValues } from './crud-rules.js';
+import { requireConfirmed, type Confirmed } from './crud-common.js';
+import { updateRowsTracked } from './crud-common.js';
 
 // ============================================================================
 // Types
@@ -46,6 +58,7 @@ export async function getByTemplate(templateId: number): Promise<PropertyValue[]
 // ============================================================================
 
 export async function create(params: CreatePropertyValueParams): Promise<PropertyValue> {
+  await validatePropertyValues([params]);
   const value = await db.insert<PropertyValue>(TABLE_PROPERTY_VALUES, {
     template_id: params.template_id,
     value_string: params.value_string ?? null,
@@ -63,6 +76,7 @@ export async function create(params: CreatePropertyValueParams): Promise<Propert
         await db.delete(TABLE_PROPERTY_VALUES, capturedValue.id);
       },
       async () => {
+        await validatePropertyValues([capturedValue]);
         await db.insertWithId<PropertyValue>(TABLE_PROPERTY_VALUES, capturedValue);
       }
     )
@@ -79,21 +93,7 @@ export async function updateMany(
   oldValues: PropertyValue[],
   newValues: PropertyValue[]
 ): Promise<PropertyValue[]> {
-  const results = await db.updateRows<PropertyValue>(TABLE_PROPERTY_VALUES, newValues);
-
-  registerUndoable(
-    new Undoable(
-      oldValues.length > 1 ? 'Update property values' : 'Update property value',
-      async () => {
-        await db.updateRows(TABLE_PROPERTY_VALUES, oldValues);
-      },
-      async () => {
-        await db.updateRows(TABLE_PROPERTY_VALUES, newValues);
-      }
-    )
-  );
-
-  return results;
+  return updateRowsTracked<PropertyValue>(TABLE_PROPERTY_VALUES, oldValues, newValues, oldValues.length > 1 ? 'Update property values' : 'Update property value');
 }
 
 export async function updateOne(
@@ -108,7 +108,23 @@ export async function updateOne(
 // Delete
 // ============================================================================
 
-export async function remove(valueId: number): Promise<void> {
+/** How many node/conversation properties use these predefined values (they are left with no value). */
+export async function getRemovalImpact(valueIds: number[]): Promise<{ properties: number }> {
+  if (valueIds.length === 0) return { properties: 0 };
+  const nodeProperties = await db.count<NodeProperty>(
+    TABLE_NODE_PROPERTIES,
+    query<NodeProperty>().where('reference_value').in(valueIds).build()
+  );
+  const conversationProperties = await db.count<ConversationProperty>(
+    TABLE_CONVERSATION_PROPERTIES,
+    query<ConversationProperty>().where('reference_value').in(valueIds).build()
+  );
+  return { properties: nodeProperties + conversationProperties };
+}
+
+/** Delete a predefined value. Cannot be undone; see getRemovalImpact. */
+export async function remove(valueId: number, options: Confirmed): Promise<void> {
+  requireConfirmed(options, 'Deleting a predefined value');
   const value = await db.selectById<PropertyValue>(TABLE_PROPERTY_VALUES, valueId);
   if (!value) throw new Error(`Property value ${valueId} not found`);
 
@@ -122,7 +138,9 @@ export async function remove(valueId: number): Promise<void> {
   // Not undoable - user confirms via modal since this affects all properties using this value
 }
 
-export async function removeMany(values: PropertyValue[]): Promise<void> {
+/** Delete predefined values. Cannot be undone; see getRemovalImpact. */
+export async function removeMany(values: PropertyValue[], options: Confirmed): Promise<void> {
+  requireConfirmed(options, 'Deleting predefined values');
   if (values.length === 0) return;
 
   const ids = values.map((v) => v.id);
@@ -172,4 +190,37 @@ export function getRawValue(
     default:
       return null;
   }
+}
+
+// ============================================================================
+// Editing (the conversion the template inspector used to do inline)
+// ============================================================================
+
+/** Default value for a new predefined value of each type. Boolean properties have none. */
+const DEFAULT_PREDEFINED_INPUT: Record<number, string | number> = {
+  [PROPERTY_TYPE_STRING.id]: 'New Value',
+  [PROPERTY_TYPE_INTEGER.id]: 0,
+  [PROPERTY_TYPE_DECIMAL.id]: 0,
+};
+
+async function getTemplateType(templateId: number): Promise<number> {
+  const template = await db.selectById<PropertyTemplate>(TABLE_PROPERTY_TEMPLATES, templateId);
+  if (!template) throw new DataRuleError(`Property ${templateId} not found`);
+  return template.type;
+}
+
+/** Add a predefined value with the default for the property's type. */
+export async function createDefault(templateId: number): Promise<PropertyValue> {
+  const type = await getTemplateType(templateId);
+  const column = propertyValueColumn(type);
+  return create({ template_id: templateId, [column]: coercePropertyValue(type, DEFAULT_PREDEFINED_INPUT[type]) });
+}
+
+/** Set a predefined value from typed input, converted to the property's type. */
+export async function setValueFromInput(valueId: number, input: string | number): Promise<PropertyValue> {
+  const current = await getById(valueId);
+  if (!current) throw new DataRuleError(`Property value ${valueId} not found`);
+  const type = await getTemplateType(current.template_id);
+  const next = { ...current, [propertyValueColumn(type)]: coercePropertyValue(type, input) };
+  return updateOne(current, next);
 }

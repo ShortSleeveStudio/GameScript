@@ -237,11 +237,7 @@
     // Create localization (undo is handled by crud layer)
     // Parent is always null - localizations are organized by tags, not conversations
     await isLoading.wrapPromise(
-      localizations.create({
-        parent: null,
-        name: '',
-        is_system_created: false,
-      })
+      localizations.create()
     );
   }
 
@@ -419,12 +415,8 @@
       return;
     }
 
-    // Apply changes
-    for (const change of changes) {
-      await localizations.updatePartial(change.id, {
-        [change.columnId]: change.newValue,
-      } as Partial<Localization>);
-    }
+    // Apply changes as one undoable step
+    await localizations.updateCells(changes, `Replace "${searchString}" in ${changes.length} text(s)`);
 
     api?.refreshInfiniteCache();
     if (deselectAfter) api?.deselectAll();
@@ -740,46 +732,10 @@
     batch: ParsedImportRow[],
     mode: ImportMode
   ): Promise<ImportBatchResult> {
-    const batchIds = batch.map((r) => r.id);
-    const existing = await localizations.getByIdsChunked(batchIds);
-
-    const rowsToUpdate: Array<{ id: number; data: Partial<Localization> }> = [];
-    const rowsToInsert: Localization[] = [];
-    let skipped = 0;
-
-    for (const parsed of batch) {
-      if (existing.has(parsed.id)) {
-        rowsToUpdate.push({ id: parsed.id, data: parsed.data });
-      } else if (mode === 'upsert') {
-        rowsToInsert.push({
-          id: parsed.id,
-          is_system_created: false,
-          name: '',
-          parent: 0,
-          ...parsed.data,
-        } as Localization);
-      } else {
-        skipped++;
-      }
-    }
-
-    // Execute in transaction
-    await bridge.transaction(async (tx) => {
-      if (rowsToUpdate.length > 0) {
-        await localizations.updatePartialBatch(rowsToUpdate, tx);
-      }
-      if (rowsToInsert.length > 0) {
-        await localizations.createBatchWithIds(rowsToInsert, tx);
-      }
-    });
-
-    // Return stats after successful commit
-    return {
-      updated: rowsToUpdate.length,
-      inserted: rowsToInsert.length,
-      skipped,
-    };
+    // Confirmed in the import dialog
+    return localizations.importBatch(batch.map((r) => ({ id: r.id, data: r.data })), mode, { confirmed: true });
   }
+
 
   /**
    * Execute the CSV import after user confirmation.

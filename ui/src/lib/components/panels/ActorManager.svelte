@@ -127,13 +127,8 @@
 
   async function handleCreate(): Promise<void> {
     try {
-      const colors = [
-        '#e06c75', '#98c379', '#e5c07b', '#61afef',
-        '#c678dd', '#56b6c2', '#d19a66', '#abb2bf',
-      ];
-      const color = colors[Math.floor(Math.random() * colors.length)];
-
-      await isLoading.wrapPromise(actors.create({ name: 'New Actor', color }));
+      // Crud picks the default name and a color
+      await isLoading.wrapPromise(actors.create());
       api?.refreshInfiniteCache();
       toastSuccess('Actor created');
     } catch (err) {
@@ -157,7 +152,8 @@
 
     try {
       for (const actor of toDelete) {
-        await isLoading.wrapPromise(actors.remove(actor.id));
+        // Confirmed in the delete dialog
+        await isLoading.wrapPromise(actors.remove(actor.id, { confirmed: true }));
       }
       api?.refreshInfiniteCache();
       toastSuccess(`Deleted ${toDelete.length} actor(s)`);

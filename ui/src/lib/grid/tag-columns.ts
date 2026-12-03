@@ -17,7 +17,7 @@ import type {
   ValueGetterParams,
 } from '@ag-grid-community/core';
 import type { BaseTagCategory, BaseTagValue, Row } from '@gamescript/shared';
-import { tagCategoryIdToColumn } from '@gamescript/shared';
+import { tagCategoryIdToColumn, tagCategoryColumnToId } from '@gamescript/shared';
 import type { IDbRowView, IDbTableView } from '$lib/db';
 import type { GridContext } from './context.js';
 import { GridCellRendererTag } from './cell-renderer-tag.svelte.js';
@@ -58,8 +58,7 @@ export interface TagGridContext extends GridContext {
  * CRUD interface required for tag value change handling.
  */
 export interface TagEntityCrud<T extends Row> {
-  getById: (id: number) => Promise<T | null>;
-  updateOne: (oldRow: T, newRow: T) => Promise<T>;
+  setTag: (rowId: number, categoryId: number, valueId: number | null) => Promise<T>;
 }
 
 /**
@@ -76,12 +75,9 @@ export function createTagValueChangeHandler<T extends Row>(
 ): (rowId: number, columnName: string, valueId: number | null) => Promise<void> {
   return async (rowId: number, columnName: string, valueId: number | null): Promise<void> => {
     try {
-      const row = await crud.getById(rowId);
-      if (!row) return;
-
-      // Update the tag column
-      const newRow = { ...row, [columnName]: valueId } as T;
-      await crud.updateOne(row, newRow);
+      const categoryId = tagCategoryColumnToId(columnName);
+      if (categoryId === null) return;
+      await crud.setTag(rowId, categoryId, valueId);
     } catch (err) {
       toastError('Failed to update tag', err);
     }

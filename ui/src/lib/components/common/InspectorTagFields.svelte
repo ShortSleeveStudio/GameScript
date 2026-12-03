@@ -23,7 +23,7 @@
     import Dropdown from './Dropdown.svelte';
 
     interface EntityCrud<TEntity extends Row> {
-        updateOne: (oldRow: TEntity, newRow: TEntity) => Promise<TEntity>;
+        setTag: (rowId: number, categoryId: number, valueId: number | null) => Promise<TEntity>;
     }
 
     interface Props {
@@ -64,8 +64,7 @@
         if (currentValue === newValueId) return;
 
         try {
-            const newRow = { ...oldRow, [columnName]: newValueId } as T;
-            await isLoading.wrapPromise(crud.updateOne(oldRow, newRow));
+            await isLoading.wrapPromise(crud.setTag(rowView.id, categoryId, newValueId));
         } catch (err) {
             toastError('Failed to update tag', err);
         }

@@ -22,6 +22,8 @@
     rowView: IDbRowView<T>;
     showType?: boolean;
     typeOptions?: DropdownOption[];
+    /** When set, the type cannot be changed; shown as the picker's tooltip */
+    typeLockedReason?: string;
     selectable?: boolean;
     selected?: boolean;
     onrename?: (payload: { rowView: IDbRowView<T>; name: string }) => void;
@@ -40,6 +42,7 @@
     rowView,
     showType = false,
     typeOptions = [],
+    typeLockedReason = undefined,
     selectable = false,
     selected = false,
     onrename,
@@ -101,6 +104,8 @@
         options={typeOptions}
         value={rowView.data.type ?? 0}
         size="small"
+        disabled={!!typeLockedReason}
+        title={typeLockedReason}
         onchange={handleTypeChange}
       />
     </div>
