@@ -5,6 +5,7 @@ import {
   checkActorGender,
   checkActorUpdate,
   checkConversationDeletable,
+  checkConversationPermanentlyDeletable,
   checkConversationUpdate,
   checkConversationWritable,
   checkEdgeCreate,
@@ -154,9 +155,18 @@ describe('conversation rules', () => {
   it('protects system conversations', () => {
     const system = conversation({ is_system_created: true });
     rejects(() => checkConversationDeletable(system, 1));
+    rejects(() => checkConversationPermanentlyDeletable(system, 1));
     rejects(() => checkConversationUpdate(system, { is_deleted: true }));
     expect(() => checkConversationUpdate(system, { name: 'Renamed' })).not.toThrow();
     rejects(() => checkConversationUpdate(conversation(), { is_system_created: true }));
+  });
+
+  it('permanently deletes only conversations in the bin', () => {
+    rejects(() => checkConversationPermanentlyDeletable(conversation({ is_deleted: false }), 1));
+    expect(() => checkConversationPermanentlyDeletable(conversation({ is_deleted: true }), 1)).not.toThrow();
+    expect(() =>
+      checkConversationPermanentlyDeletable(conversation({ is_deleted: 1 as unknown as boolean }), 1)
+    ).not.toThrow();
   });
 
   it('treats SQLite 0/1 booleans as booleans', () => {

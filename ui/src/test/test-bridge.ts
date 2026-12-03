@@ -29,6 +29,8 @@ export class TestBridge {
 
   /** Conversation code files, by workspace-relative path */
   readonly files = new Map<string, CodeFile>();
+  /** Other files written (export output), by workspace-relative path */
+  readonly dataFiles = new Map<string, string | Uint8Array>();
   /** Folders created with makeDirectory */
   readonly folders = new Set<string>();
   /** What the IDE's delete preview answers (disableMethod with confirm) */
@@ -47,6 +49,7 @@ export class TestBridge {
       else await this.dm.run(statement.sql, statement.params ?? []);
     }
     this.files.clear();
+    this.dataFiles.clear();
     this.folders.clear();
     this.notifications.length = 0;
     this.acceptDeletePreview = true;
@@ -204,14 +207,34 @@ export class TestBridge {
   // ==========================================================================
 
   async fileExists(path: string): Promise<boolean> {
-    return this.files.has(path);
+    return this.files.has(path) || this.dataFiles.has(path);
   }
 
   async renameFile(from: string, to: string): Promise<void> {
+    const data = this.dataFiles.get(from);
+    if (data !== undefined) {
+      this.dataFiles.delete(from);
+      this.dataFiles.set(to, data);
+      return;
+    }
     const file = this.files.get(from);
     if (!file) throw new Error(`No such file: ${from}`);
     this.files.delete(from);
     this.files.set(to, file);
+  }
+
+  async writeFile(path: string, content: string): Promise<void> {
+    this.dataFiles.set(path, content);
+  }
+
+  async writeBinaryFile(path: string, content: Uint8Array): Promise<void> {
+    this.dataFiles.set(path, content);
+  }
+
+  async readFile(path: string): Promise<string> {
+    const data = this.dataFiles.get(path);
+    if (typeof data !== 'string') throw new Error(`No such text file: ${path}`);
+    return data;
   }
 
   async makeDirectory(path: string): Promise<void> {

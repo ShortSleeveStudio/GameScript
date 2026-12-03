@@ -52,3 +52,14 @@ export async function setSnapshotOutputPath(outputPath: string): Promise<void> {
         )
     );
 }
+
+// ============================================================================
+// Read
+// ============================================================================
+
+/** The snapshot output path, or null when none is set. */
+export async function getSnapshotOutputPath(): Promise<string | null> {
+    const row = await db.selectById<SnapshotOutputPath>(TABLE_SNAPSHOT_OUTPUT_PATH, SINGLETON_ID);
+    const value = row?.value?.trim();
+    return value ? value : null;
+}

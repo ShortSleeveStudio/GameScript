@@ -23,6 +23,7 @@ import {
   NODE_TYPE_ROOT,
   DB_DEFAULT_ACTOR_ID,
   checkConversationDeletable,
+  checkConversationPermanentlyDeletable,
   DataRuleError,
 } from '@gamescript/shared';
 import { bringUpToDate, validateRowUpdates } from './crud-rules.js';
@@ -271,7 +272,10 @@ export async function permanentlyDelete(
 ): Promise<PermanentDeleteResult> {
   requireConfirmed(options, 'Permanently deleting a conversation');
   const codeTemplate = await getCodeTemplate();
-  checkConversationDeletable(await db.selectById<Conversation>(TABLE_CONVERSATIONS, conversationId), conversationId);
+  checkConversationPermanentlyDeletable(
+    await db.selectById<Conversation>(TABLE_CONVERSATIONS, conversationId),
+    conversationId
+  );
 
   // Delete the conversation code file (no undo for permanent delete).
   // Code files can only be generated once a code output folder is set, so without one

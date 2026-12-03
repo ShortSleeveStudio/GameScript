@@ -154,6 +154,8 @@ describe('conversations', () => {
       nodesWithCode: 1,
     });
     await expect(conversations.permanentlyDelete(conversation.id, undefined as never)).rejects.toThrow(/cannot be undone/);
+    await expect(conversations.permanentlyDelete(conversation.id, { confirmed: true })).rejects.toThrow(/not in the bin/);
+    await conversations.setDeleted([conversation.id], true);
     await conversations.permanentlyDelete(conversation.id, { confirmed: true });
     expect(await count('conversations')).toBe(0);
     expect(await count(TABLE_NODES)).toBe(0);

@@ -12,12 +12,70 @@ import { MCP_TOOL_DEFINITIONS, type McpRequest, type McpToolDefinition } from '@
 import { bridge } from '$lib/api/bridge';
 import { dbConnected } from '$lib/stores/connection.js';
 import type { McpToolImplementation } from './registry.js';
-import { getConversationGraph, listConversations } from './tools/read.js';
+import * as graph from './tools/graph.js';
+import * as text from './tools/text.js';
+import * as props from './tools/properties.js';
+import * as read from './tools/read.js';
+import { exportSnapshot } from './tools/export.js';
 
 /** Implementation of every tool in MCP_TOOL_DEFINITIONS, by name. */
 export const MCP_TOOL_IMPLEMENTATIONS: Readonly<Record<string, McpToolImplementation>> = {
-  list_conversations: listConversations,
-  get_conversation_graph: getConversationGraph,
+  // Read
+  list_conversations: read.listConversations,
+  get_conversation_graph: read.getConversationGraph,
+  get_text: read.getText,
+  list_actors: read.listActors,
+  list_locales: read.listLocales,
+  list_properties: read.listProperties,
+  get_properties: read.getProperties,
+  list_tags: read.listTags,
+  get_delete_impact: read.getDeleteImpact,
+  get_import_impact: text.getImportImpact,
+  // Conversations
+  create_conversation: graph.createConversation,
+  update_conversation: graph.updateConversation,
+  set_conversation_deleted: graph.setConversationDeleted,
+  permanently_delete_conversation: graph.permanentlyDeleteConversation,
+  // Nodes and connections
+  add_nodes: graph.addNodes,
+  update_nodes: graph.updateNodes,
+  set_node_type: graph.setNodeType,
+  connect_nodes: graph.connectNodes,
+  update_connections: graph.updateConnections,
+  delete_graph_items: graph.deleteGraphItems,
+  set_node_code: graph.setNodeCode,
+  // Actors and locales
+  create_actor: text.createActor,
+  update_actor: text.updateActor,
+  delete_actor: text.deleteActor,
+  create_locale: text.createLocale,
+  rename_locale: text.renameLocale,
+  delete_locale: text.deleteLocale,
+  // Text
+  create_text: text.createText,
+  update_text: text.updateText,
+  set_text: text.setText,
+  delete_text: text.deleteText,
+  import_texts: text.importTexts,
+  // Properties
+  create_property: props.createPropertyTemplate,
+  rename_property: props.renamePropertyTemplate,
+  add_predefined_value: props.addPredefinedValue,
+  delete_property: props.deletePropertyTemplate,
+  delete_predefined_value: props.deletePredefinedValue,
+  assign_property: props.addProperty,
+  set_property_value: props.setPropertyValue,
+  unassign_property: props.removeProperty,
+  // Tags
+  create_tag_category: props.createTagCategory,
+  create_tag_value: props.createTagValue,
+  rename_tag_category: props.renameTagCategory,
+  rename_tag_value: props.renameTagValue,
+  set_tag: props.setTag,
+  delete_tag_category: props.deleteTagCategory,
+  delete_tag_value: props.deleteTagValue,
+  // Export
+  export_snapshot: exportSnapshot,
 };
 
 export function listToolDefinitions(): McpToolDefinition[] {

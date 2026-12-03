@@ -4,15 +4,49 @@
  */
 
 import {
+  GENDER_CATEGORIES,
+  isTagCategoryColumn,
   localeIdToColumns,
+  PLURAL_CATEGORIES,
   query,
+  tagCategoryColumnToId,
   DB_DEFAULT_LOCALE_ID,
+  TABLE_CONVERSATION_PROPERTIES,
   TABLE_EDGES,
+  TABLE_NODE_PROPERTIES,
+  TABLE_NODES,
+  type ConversationProperty,
   type Edge,
+  type Locale,
   type Localization,
+  type NodeProperty,
 } from '@gamescript/shared';
-import { actors, common, conversations, localizations, locales, nodes } from '$lib/crud';
-import { McpInputError, optionalBoolean, optionalString, requireInt } from '../registry.js';
+import {
+  actors,
+  common,
+  conversations,
+  conversationTagCategories,
+  conversationTagValues,
+  localizations,
+  localizationTagCategories,
+  localizationTagValues,
+  locales,
+  nodes,
+  propertyTemplates,
+  propertyValues,
+} from '$lib/crud';
+import { findLocaleByCode, requireActor, requireConversation } from '../lookups.js';
+import {
+  McpInputError,
+  optionalBoolean,
+  optionalInt,
+  optionalIntArray,
+  optionalString,
+  optionalStringArray,
+  requireEnum,
+  requireInt,
+} from '../registry.js';
+import { PROPERTY_TARGETS, propertyTypeName, TAG_KINDS, tagCrud } from './properties.js';
 
 /** Text of a localization in one locale's default form (other/other), or null. */
 function textIn(localization: Localization | undefined, localeId: number): string | null {
@@ -44,15 +78,8 @@ export async function getConversationGraph(args: Record<string, unknown>): Promi
   const conversationId = requireInt(args, 'conversationId');
   const localeCode = optionalString(args, 'locale');
 
-  const conversation = await conversations.getById(conversationId);
-  if (!conversation) throw new McpInputError(`Conversation ${conversationId} not found`);
-
-  let extraLocaleId: number | null = null;
-  if (localeCode !== undefined) {
-    const match = (await locales.getAll()).find((l) => l.name.trim().toLowerCase() === localeCode.trim().toLowerCase());
-    if (!match) throw new McpInputError(`Locale "${localeCode}" not found`);
-    extraLocaleId = match.id;
-  }
+  const conversation = await requireConversation(conversationId);
+  const extraLocaleId = localeCode === undefined ? null : (await findLocaleByCode(localeCode)).id;
 
   const conversationNodes = await nodes.getByParent(conversationId);
   const conversationEdges = await common.fetchRowsRaw<Edge>(
@@ -66,7 +93,7 @@ export async function getConversationGraph(args: Record<string, unknown>): Promi
     if (localizationId === null) return undefined;
     const loc = texts.get(localizationId);
     return {
-      localizationId,
+      textId: localizationId,
       text: textIn(loc, DB_DEFAULT_LOCALE_ID),
       ...(extraLocaleId !== null ? { [`text_${localeCode}`]: textIn(loc, extraLocaleId) } : {}),
     };
@@ -101,4 +128,246 @@ export async function getConversationGraph(args: Record<string, unknown>): Promi
       priority: e.priority,
     })),
   };
+}
+
+// ============================================================================
+// Actors, locales, text
+// ============================================================================
+
+export async function listActors(): Promise<unknown> {
+  return {
+    actors: (await actors.getAll()).map((a) => ({
+      actorId: a.id,
+      name: a.name,
+      color: a.color,
+      gender: a.grammatical_gender,
+      notes: a.notes ?? null,
+      localizedNameTextId: a.localized_name,
+    })),
+  };
+}
+
+export async function listLocales(): Promise<unknown> {
+  return {
+    locales: (await locales.getAll()).map((l) => ({
+      localeId: l.id,
+      code: l.name,
+      source: l.id === DB_DEFAULT_LOCALE_ID,
+      localizedNameTextId: l.localized_name,
+    })),
+  };
+}
+
+/** Non-empty forms of one localization in one locale, keyed "plural/gender". */
+function formsIn(localization: Localization, localeId: number): Record<string, string> {
+  const columns = localeIdToColumns(localeId);
+  const forms: Record<string, string> = {};
+  for (const plural of PLURAL_CATEGORIES) {
+    for (const gender of GENDER_CATEGORIES) {
+      const value = (localization as Record<string, unknown>)[columns.form(plural, gender)];
+      if (typeof value === 'string' && value !== '') forms[`${plural}/${gender}`] = value;
+    }
+  }
+  return forms;
+}
+
+/** Tag assignments of a row, keyed by category id. */
+function tagsOf(row: Record<string, unknown>): Record<number, number> {
+  const tags: Record<number, number> = {};
+  for (const [column, value] of Object.entries(row)) {
+    const categoryId = isTagCategoryColumn(column) ? tagCategoryColumnToId(column) : null;
+    if (categoryId !== null && typeof value === 'number') tags[categoryId] = value;
+  }
+  return tags;
+}
+
+const TEXT_PAGE_SIZE = 200;
+
+export async function getText(args: Record<string, unknown>): Promise<unknown> {
+  const textIds = optionalIntArray(args, 'textIds');
+  const conversationId = optionalInt(args, 'conversationId');
+  const standalone = optionalBoolean(args, 'standalone') ?? false;
+  const codes = optionalStringArray(args, 'locales');
+  const offset = optionalInt(args, 'offset') ?? 0;
+  if ([textIds !== undefined, conversationId !== undefined, standalone].filter(Boolean).length !== 1) {
+    throw new McpInputError('Give exactly one of "textIds", "conversationId" or "standalone": true');
+  }
+
+  let rows: Localization[];
+  if (textIds !== undefined) {
+    const found = await localizations.getByIdsChunked(textIds);
+    const missing = textIds.find((id) => !found.has(id));
+    if (missing !== undefined) throw new McpInputError(`Text ${missing} not found`);
+    rows = textIds.map((id) => found.get(id)!);
+  } else if (conversationId !== undefined) {
+    await requireConversation(conversationId);
+    rows = await localizations.getByParent(conversationId);
+  } else {
+    rows = (await localizations.getAll()).filter((l) => l.parent === null && !l.is_system_created);
+  }
+  rows.sort((a, b) => a.id - b.id);
+
+  const wanted: Locale[] = codes === undefined ? await locales.getAll() : await Promise.all(codes.map(findLocaleByCode));
+  const page = rows.slice(offset, offset + TEXT_PAGE_SIZE);
+  return {
+    total: rows.length,
+    offset,
+    ...(offset + page.length < rows.length ? { nextOffset: offset + page.length } : {}),
+    texts: page.map((l) => ({
+      textId: l.id,
+      name: l.name ?? null,
+      conversationId: l.parent,
+      systemOwned: Boolean(l.is_system_created),
+      subjectActorId: l.subject_actor ?? null,
+      subjectGender: l.subject_gender ?? null,
+      templated: Boolean(l.is_templated),
+      tags: tagsOf(l),
+      text: Object.fromEntries(wanted.map((locale) => [locale.name, formsIn(l, locale.id)])),
+    })),
+  };
+}
+
+// ============================================================================
+// Properties and tags
+// ============================================================================
+
+export async function listProperties(): Promise<unknown> {
+  const templates = await propertyTemplates.getAll();
+  const values = await propertyValues.getAll();
+  return {
+    properties: templates.map((t) => ({
+      propertyId: t.id,
+      name: t.name,
+      appliesTo: t.parent === TABLE_NODES.id ? 'node' : 'conversation',
+      type: propertyTypeName(t.type),
+      predefinedValues: values
+        .filter((v) => v.template_id === t.id)
+        .map((v) => ({ predefinedValueId: v.id, value: propertyValues.getRawValue(v, t.type) })),
+    })),
+  };
+}
+
+export async function getProperties(args: Record<string, unknown>): Promise<unknown> {
+  const target = requireEnum(args, 'target', PROPERTY_TARGETS);
+  const ownerId = requireInt(args, 'ownerId');
+  const rows: Array<NodeProperty | ConversationProperty> =
+    target === 'node'
+      ? await common.fetchRowsRaw<NodeProperty>(TABLE_NODE_PROPERTIES, query<NodeProperty>().where('parent').eq(ownerId).build())
+      : await common.fetchRowsRaw<ConversationProperty>(
+          TABLE_CONVERSATION_PROPERTIES,
+          query<ConversationProperty>().where('parent').eq(ownerId).build()
+        );
+  const templates = new Map((await propertyTemplates.getAll()).map((t) => [t.id, t]));
+  return {
+    target,
+    ownerId,
+    properties: rows.map((p) => {
+      const template = templates.get(p.template);
+      return {
+        propertyValueId: p.id,
+        propertyId: p.template,
+        name: template?.name ?? null,
+        ...(p.is_reference
+          ? { predefinedValueId: p.reference_value }
+          : { value: template ? propertyValues.getRawValue({ ...p, template_id: p.template }, template.type) : null }),
+      };
+    }),
+  };
+}
+
+export async function listTags(): Promise<unknown> {
+  const describe = async (
+    categories: { getAll(): Promise<Array<{ id: number; name: string }>> },
+    values: { getAll(): Promise<Array<{ id: number; name: string; category_id: number }>> }
+  ) => {
+    const allValues = await values.getAll();
+    return (await categories.getAll()).map((c) => ({
+      categoryId: c.id,
+      name: c.name,
+      values: allValues.filter((v) => v.category_id === c.id).map((v) => ({ tagValueId: v.id, name: v.name })),
+    }));
+  };
+  return {
+    conversation: await describe(conversationTagCategories, conversationTagValues),
+    text: await describe(localizationTagCategories, localizationTagValues),
+  };
+}
+
+// ============================================================================
+// Impact of deletes that cannot be undone
+// ============================================================================
+
+const IMPACT_KINDS = ['conversation', 'actor', 'tag_category', 'tag_value', 'property', 'predefined_value'] as const;
+
+export async function getDeleteImpact(args: Record<string, unknown>): Promise<unknown> {
+  const what = requireEnum(args, 'what', IMPACT_KINDS);
+  const id = requireInt(args, 'id');
+  switch (what) {
+    case 'conversation': {
+      const conversation = await requireConversation(id);
+      const impact = await conversations.getPermanentDeleteImpact(id);
+      return {
+        what,
+        id,
+        name: conversation.name,
+        lost: impact,
+        note: 'Everything in the conversation is deleted, including its code file. Cannot be undone.',
+      };
+    }
+    case 'actor': {
+      const actor = await requireActor(id);
+      return {
+        what,
+        id,
+        name: actor.name,
+        lost: await actors.getRemovalImpact(id),
+        note: 'Nodes spoken by this actor move to the default actor; texts lose it as subject. Cannot be undone.',
+      };
+    }
+    case 'tag_category':
+    case 'tag_value': {
+      const kind = requireEnum(args, 'tagKind', TAG_KINDS);
+      const crud = tagCrud(kind);
+      if (what === 'tag_category') {
+        const category = await crud.categories.getById(id);
+        if (!category) throw new McpInputError(`Tag category ${id} not found`);
+        return {
+          what,
+          id,
+          name: category.name,
+          lost: await crud.categories.getRemovalImpact(id),
+          note: 'The category, its values and every assignment are deleted. Cannot be undone.',
+        };
+      }
+      const value = await crud.values.getById(id);
+      if (!value) throw new McpInputError(`Tag value ${id} not found`);
+      return {
+        what,
+        id,
+        name: value.name,
+        lost: await crud.values.getRemovalImpact(id),
+        note: 'Rows tagged with this value lose the tag. Cannot be undone.',
+      };
+    }
+    case 'property': {
+      const template = await propertyTemplates.getById(id);
+      if (!template) throw new McpInputError(`Property ${id} not found`);
+      return {
+        what,
+        id,
+        name: template.name,
+        lost: await propertyTemplates.getRemovalImpact(id),
+        note: 'The property, its predefined values and every node/conversation value are deleted. Cannot be undone.',
+      };
+    }
+    case 'predefined_value': {
+      if (!(await propertyValues.getById(id))) throw new McpInputError(`Predefined value ${id} not found`);
+      return {
+        what,
+        id,
+        lost: await propertyValues.getRemovalImpact([id]),
+        note: 'Properties using this value are left with no value. Cannot be undone.',
+      };
+    }
+  }
 }

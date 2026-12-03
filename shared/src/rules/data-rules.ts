@@ -123,6 +123,17 @@ export function checkConversationDeletable(
   if (conversation.is_system_created) fail('Cannot delete a system conversation');
 }
 
+/** Only conversations in the bin (soft-deleted) can be deleted permanently. */
+export function checkConversationPermanentlyDeletable(
+  conversation: Conversation | null,
+  conversationId: number
+): asserts conversation is Conversation {
+  checkConversationDeletable(conversation, conversationId);
+  if (!conversation.is_deleted) {
+    fail(`Conversation ${conversationId} is not in the bin; delete it first, then delete it permanently`);
+  }
+}
+
 // ============================================================================
 // Nodes
 // ============================================================================

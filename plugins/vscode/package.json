@@ -138,7 +138,8 @@
     "dev": "node build.mjs --watch",
     "clean": "rm -rf dist",
     "package": "node package-extension.mjs",
-    "lint": "eslint src --ext ts"
+    "lint": "eslint src --ext ts",
+    "test:mcp": "node test/mcp/build-and-run.mjs"
   },
   "dependencies": {
     "@gamescript/shared": "workspace:*",
