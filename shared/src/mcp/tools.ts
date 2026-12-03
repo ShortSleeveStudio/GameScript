@@ -198,7 +198,7 @@ export const MCP_TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
           'Kind of item; conversation means a permanent delete'
         ),
         id: int('Id of the item'),
-        tagKind: TAG_KIND,
+        tagKind: { ...TAG_KIND, description: 'Required for tag_category and tag_value: conversation tags or text tags' },
       },
       ['what', 'id']
     ),
@@ -282,7 +282,7 @@ export const MCP_TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
     name: 'add_nodes',
     title: 'Add nodes',
     description:
-      'Add nodes to a conversation in one undo step. Dialogue nodes have voice text (the spoken ' +
+      'Add nodes to a conversation (one undo step, plus one per logic node). Dialogue nodes have voice text (the spoken ' +
       'line) and response text (what the player picks, if it differs); text goes to the source ' +
       'language. Logic nodes have no text. Returns node ids and their text ids. Connect them with ' +
       'connect_nodes.',
@@ -487,7 +487,8 @@ export const MCP_TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
     title: 'Create text',
     description:
       'Create a standalone text (e.g. UI strings, or text referenced from code), optionally in a ' +
-      'conversation. Node text is created with the node; do not use this for it.',
+      'conversation. Node text is created with the node; do not use this for it. With text, ' +
+      'this is two undo steps (create, then set text).',
     inputSchema: input({
       name: str('Key/name to find it by'),
       conversationId: int('Conversation it belongs to (default none)'),
@@ -597,7 +598,9 @@ export const MCP_TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
   {
     name: 'add_predefined_value',
     title: 'Add predefined value',
-    description: 'Add a value to a property\'s choice list (converted to the property\'s type).',
+    description:
+      'Add a value to a property\'s choice list (converted to the property\'s type). With a value, ' +
+      'this is two undo steps (add, then set).',
     inputSchema: input(
       { propertyId: int('Property id'), value: { type: ['string', 'number'], description: 'The value (default: a placeholder)' } },
       ['propertyId']

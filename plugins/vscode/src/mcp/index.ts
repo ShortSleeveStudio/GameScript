@@ -32,7 +32,16 @@ async function getToken(context: vscode.ExtensionContext, regenerate = false): P
   return token;
 }
 
-async function restart(context: vscode.ExtensionContext): Promise<void> {
+/** Restarts run one after another, so two cannot both start a server. */
+let restarting: Promise<void> = Promise.resolve();
+
+function restart(context: vscode.ExtensionContext): Promise<void> {
+  const next = restarting.then(() => restartNow(context));
+  restarting = next.catch(() => undefined);
+  return next;
+}
+
+async function restartNow(context: vscode.ExtensionContext): Promise<void> {
   await server?.stop();
   server = null;
   const { enabled, port } = settings();

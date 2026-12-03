@@ -53,7 +53,11 @@ class WebviewRpc {
     return new Promise<McpOutcome>((resolve) => {
       const timer = setTimeout(() => {
         this.pending.delete(requestId);
-        resolve({ ok: false, error: 'GameScript did not answer in time.' });
+        resolve({
+          ok: false,
+          error:
+            'GameScript did not answer in time. The change may still have been applied: read the current state before retrying.',
+        });
       }, timeoutMs);
       this.pending.set(requestId, { resolve, timer });
       GameScriptPanel.sendToPanel(build(requestId));

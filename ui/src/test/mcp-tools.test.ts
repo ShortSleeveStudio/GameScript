@@ -10,7 +10,7 @@ import {
   type Node,
 } from '@gamescript/shared';
 import { localizations, locales, snapshotOutputPath } from '$lib/crud';
-import { dbConnected } from '$lib/stores/connection.js';
+import { dbConnected, isConnecting } from '$lib/stores/connection.js';
 import { undo } from '$lib/undo';
 import { callTool, handleMcpRequest, listToolDefinitions, MCP_TOOL_IMPLEMENTATIONS } from '$lib/mcp/index.js';
 import { chain, conversationWithNodes, count, enableCodeFolder, row } from './fixtures.js';
@@ -102,8 +102,35 @@ describe('MCP tools: read', () => {
     expect(await fails('get_conversation_graph', { conversationId: 999 })).toBe('Conversation 999 not found');
     expect(await fails('nope')).toBe('Unknown tool "nope"');
     expect(await fails('set_node_type', { nodeId: 1, type: 'root' })).toBe('"type" must be one of: dialogue, logic');
+    expect(await fails('update_nodes', { updates: [{ nodeId: 1, actor: 2 }] })).toBe('Unknown argument: updates[0].actor');
+    expect(await fails('list_conversations', { include_deleted: true })).toBe('Unknown argument: include_deleted');
     dbConnected.set(false);
     expect(await fails('list_conversations')).toMatch(/No database is open/);
+  });
+
+  it('waits for a connection that is being made', async () => {
+    dbConnected.set(false);
+    isConnecting.set(true);
+    setTimeout(() => {
+      dbConnected.set(true);
+      isConnecting.set(false);
+    }, 300);
+    expect((await call('list_conversations')).conversations).toEqual([]);
+  });
+
+  it('runs calls one at a time when several arrive together', async () => {
+    const { conversationId } = await newConversation();
+    const requests = [
+      { tool: 'add_nodes', args: { conversationId, nodes: [{ voiceText: 'a' }] } },
+      { tool: 'create_conversation', args: { name: 'Second' } },
+      { tool: 'add_nodes', args: { conversationId, nodes: [{ type: 'logic' }, { voiceText: 'b' }] } },
+      { tool: 'create_actor', args: { name: 'Parallel' } },
+    ];
+    const outcomes = await Promise.all(
+      requests.map((r, i) => handleMcpRequest({ kind: 'call', requestId: String(i), tool: r.tool, args: r.args }))
+    );
+    expect(outcomes.filter((o) => !o.ok)).toEqual([]);
+    expect(await count(TABLE_NODES, `WHERE parent = ${conversationId}`)).toBe(4);
   });
 });
 
@@ -327,6 +354,9 @@ describe('MCP tools: actors, locales and text', () => {
 
 describe('MCP tools: properties and tags', () => {
   it('defines, assigns and sets properties; irreversible deletes need confirmation', async () => {
+    const unnamed = await call('create_property', { appliesTo: 'conversation' });
+    expect(unnamed).toMatchObject({ name: 'New Property', type: 'string' });
+    await call('delete_property', { propertyId: unnamed.propertyId, confirmed: true });
     const { propertyId } = await call('create_property', { appliesTo: 'node', name: 'Mood', type: 'string' });
     const { predefinedValueId: happy } = await call('add_predefined_value', { propertyId, value: 'happy' });
     const { predefinedValueId: sad } = await call('add_predefined_value', { propertyId, value: 'sad' });

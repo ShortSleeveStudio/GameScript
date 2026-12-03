@@ -144,7 +144,16 @@ export async function addNodes(args: Record<string, unknown>): Promise<unknown> 
   const created = await nodes.createMany(params);
   // New nodes are dialogue nodes; logic ones are converted (one more undo step each)
   for (let i = 0; i < created.length; i++) {
-    if (logic[i]) await nodes.updateType(created[i].node.id, NODE_TYPE_LOGIC.name);
+    if (!logic[i]) continue;
+    try {
+      await nodes.updateType(created[i].node.id, NODE_TYPE_LOGIC.name);
+    } catch (error) {
+      const ids = created.map((c) => c.node.id).join(', ');
+      const message = error instanceof Error ? error.message : String(error);
+      throw new McpInputError(
+        `Nodes ${ids} were created, but node ${created[i].node.id} could not be made a logic node: ${message}`
+      );
+    }
   }
   return {
     nodes: created.map((c, i) => ({

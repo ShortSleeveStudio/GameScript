@@ -47,7 +47,7 @@ export interface CreatePropertyTemplateParams {
 // ============================================================================
 
 export async function create(input: CreatePropertyTemplateParams): Promise<PropertyTemplate> {
-  const params = { name: 'New Property', type: PROPERTY_TYPE_STRING.id, ...input };
+  const params = { ...input, name: input.name ?? 'New Property', type: input.type ?? PROPERTY_TYPE_STRING.id };
   checkPropertyTemplateCreate(params);
   const template = await db.insert<PropertyTemplate>(
     TABLE_PROPERTY_TEMPLATES,

@@ -10,7 +10,7 @@
 import { get } from 'svelte/store';
 import { MCP_TOOL_DEFINITIONS, type McpRequest, type McpToolDefinition } from '@gamescript/shared';
 import { bridge } from '$lib/api/bridge';
-import { dbConnected } from '$lib/stores/connection.js';
+import { connectionError, dbConnected, getSavedConnectionConfig, isConnecting } from '$lib/stores/connection.js';
 import type { McpToolImplementation } from './registry.js';
 import * as graph from './tools/graph.js';
 import * as text from './tools/text.js';
@@ -84,11 +84,57 @@ export function listToolDefinitions(): McpToolDefinition[] {
 
 export type McpCallOutcome = { ok: true; data: unknown } | { ok: false; error: string };
 
+/** How long a call waits for a connection that is being made (e.g. reconnect when the panel opens). */
+const CONNECT_WAIT_MS = 15000;
+
+/**
+ * True once a database is open. While a connection is being made (or is about to be, from
+ * the saved config when the panel has just opened), waits up to CONNECT_WAIT_MS for it.
+ */
+async function waitForDatabase(): Promise<boolean> {
+  if (get(dbConnected)) return true;
+  if (!get(isConnecting) && getSavedConnectionConfig() === null) return false;
+  const deadline = Date.now() + CONNECT_WAIT_MS;
+  let seenConnecting = get(isConnecting);
+  while (Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    if (get(dbConnected)) return true;
+    if (get(connectionError) !== null) return false;
+    if (get(isConnecting)) seenConnecting = true;
+    else if (seenConnecting) return get(dbConnected);
+  }
+  return get(dbConnected);
+}
+
+/** Names of argument fields the tool's schema does not define (e.g. misspelled ones), with their paths. */
+function unknownArguments(schema: unknown, value: unknown, path: string): string[] {
+  const s = schema as { type?: unknown; properties?: Record<string, unknown>; additionalProperties?: boolean; items?: unknown };
+  if (Array.isArray(value) && s?.items) {
+    return value.flatMap((item, i) => unknownArguments(s.items, item, `${path}[${i}]`));
+  }
+  if (typeof value !== 'object' || value === null || Array.isArray(value) || !s?.properties) return [];
+  const found: string[] = [];
+  for (const [key, child] of Object.entries(value)) {
+    const childSchema = s.properties[key];
+    if (childSchema === undefined) {
+      if (s.additionalProperties === false) found.push(path ? `${path}.${key}` : key);
+    } else {
+      found.push(...unknownArguments(childSchema, child, path ? `${path}.${key}` : key));
+    }
+  }
+  return found;
+}
+
 /** Run one tool. Errors (bad input, data rules, no database) come back as messages for Claude. */
 export async function callTool(name: string, args: Record<string, unknown>): Promise<McpCallOutcome> {
   const run = MCP_TOOL_IMPLEMENTATIONS[name];
-  if (!run) return { ok: false, error: `Unknown tool "${name}"` };
-  if (!get(dbConnected)) {
+  const definition = MCP_TOOL_DEFINITIONS.find((d) => d.name === name);
+  if (!run || !definition) return { ok: false, error: `Unknown tool "${name}"` };
+  const unknown = unknownArguments(definition.inputSchema, args ?? {}, '');
+  if (unknown.length > 0) {
+    return { ok: false, error: `Unknown argument${unknown.length === 1 ? '' : 's'}: ${unknown.join(', ')}` };
+  }
+  if (!(await waitForDatabase())) {
     return { ok: false, error: 'No database is open in GameScript. Ask the user to connect one in the GameScript panel.' };
   }
   try {
@@ -98,9 +144,18 @@ export async function callTool(name: string, args: Record<string, unknown>): Pro
   }
 }
 
+/**
+ * Tool calls run one at a time, in arrival order. The crud layer is not safe to run
+ * concurrently (one SQLite transaction at a time; undo steps would interleave), and
+ * clients may send several calls at once.
+ */
+let queue: Promise<unknown> = Promise.resolve();
+
 export async function handleMcpRequest(request: McpRequest): Promise<McpCallOutcome> {
   if (request.kind === 'listTools') return { ok: true, data: listToolDefinitions() };
-  return callTool(request.tool, request.args);
+  const result = queue.then(() => callTool(request.tool, request.args));
+  queue = result.catch(() => undefined);
+  return result;
 }
 
 let unsubscribe: (() => void) | null = null;
