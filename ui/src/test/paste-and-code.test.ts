@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
+  getMethodNameForTemplate,
   TABLE_EDGES,
   TABLE_LOCALIZATIONS,
   TABLE_NODES,
@@ -140,6 +141,24 @@ describe('conversations', () => {
     expect((await rows<{ is_deleted: number }>('conversations')).every((c) => c.is_deleted)).toBe(true);
     expect(await undo()).toBe(true);
     expect((await rows<{ is_deleted: number }>('conversations')).every((c) => !c.is_deleted)).toBe(true);
+  });
+
+  it('refuses to remove a condition whose method the language extension cannot locate', async () => {
+    await enableCodeFolder();
+    const { conversation, nodes: [a] } = await conversationWithNodes(1);
+    await codeMethods.enableMethodForNode(a.id, 'condition');
+    const name = getMethodNameForTemplate(a.id, 'condition', 'unity');
+    testBridge.methodsLocatable = false;
+
+    for (const confirm of [false, true]) {
+      await expect(codeMethods.disableMethodForNode(a.id, 'condition', { confirm })).rejects.toThrow(/Could not locate/);
+      expect((await row<Node>(TABLE_NODES, a.id))!.has_condition).toBeTruthy();
+      expect(await testBridge.methodCode(conversation.id, name)).toBeDefined();
+    }
+
+    testBridge.methodsLocatable = true;
+    expect(await codeMethods.disableMethodForNode(a.id, 'condition', { confirm: true })).toBe(true);
+    expect((await row<Node>(TABLE_NODES, a.id))!.has_condition).toBeFalsy();
   });
 
   it('permanently deletes only when confirmed, with its impact reported', async () => {

@@ -35,6 +35,8 @@ export class TestBridge {
   readonly folders = new Set<string>();
   /** What the IDE's delete preview answers (disableMethod with confirm) */
   acceptDeletePreview = true;
+  /** false: no language extension reports methods, so deletes refuse as the extension does */
+  methodsLocatable = true;
 
   // ==========================================================================
   // Lifecycle
@@ -53,6 +55,7 @@ export class TestBridge {
     this.folders.clear();
     this.notifications.length = 0;
     this.acceptDeletePreview = true;
+    this.methodsLocatable = true;
   }
 
   async close(): Promise<void> {
@@ -169,7 +172,13 @@ export class TestBridge {
     return { body: code, fullText: code, filePath: await this.codeFilePath(conversationId, template), lineNumber: 1 };
   }
 
+  private unlocated(methodName: string): string {
+    return `Could not locate ${methodName}: install the language extension`;
+  }
+
   async deleteMethod(conversationId: number, methodName: string, template: CodeTemplateType = 'unity') {
+    const present = (await this.file(conversationId, template, false))?.has(methodName) ?? false;
+    if (present && !this.methodsLocatable) return { accepted: false, error: this.unlocated(methodName) };
     if (!this.acceptDeletePreview) return { accepted: false };
     (await this.file(conversationId, template, false))?.delete(methodName);
     return { accepted: true };
@@ -177,6 +186,8 @@ export class TestBridge {
 
   async deleteMethodsSilent(conversationId: number, methodNames: string[], template: CodeTemplateType = 'unity') {
     const file = await this.file(conversationId, template, false);
+    const missing = methodNames.find((name) => file?.has(name));
+    if (missing && !this.methodsLocatable) throw new Error(this.unlocated(missing));
     const deletedMethods: Record<string, string> = {};
     for (const name of methodNames) {
       const code = file?.get(name);

@@ -189,6 +189,8 @@ export async function disableMethod(params: DisableMethodParams): Promise<boolea
             // Method missing from the file: nothing to capture
         }
         const result = await bridge.deleteMethod(conversationId, methodName, codeTemplate);
+        // An error (e.g. the method could not be located) is not a cancel: report it
+        if (result.error) throw new Error(result.error);
         if (!result.accepted) return false;
     } else {
         const result = await bridge.deleteMethodsSilent(conversationId, [methodName], codeTemplate);

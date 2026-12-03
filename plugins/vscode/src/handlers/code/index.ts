@@ -26,6 +26,13 @@ import {
 import type { HandlerRecord, PostMessageFn } from '../types.js';
 import { getConversationFilePath } from './workspace-security.js';
 
+/** Language extensions that report methods (document symbols) for each code template's files. */
+const LANGUAGE_EXTENSIONS: Record<string, string> = {
+  '.cs': 'the C# extension (ms-dotnettools.csharp)',
+  '.gd': 'the Godot Tools extension (geequlim.godot-tools)',
+  '.cpp': 'the C/C++ extension (ms-vscode.cpptools)',
+};
+
 /**
  * Code message handlers class.
  */
@@ -290,12 +297,8 @@ export class CodeHandlers {
       try {
         document = await vscode.workspace.openTextDocument(uri);
       } catch {
-        this._postMessage({
-          type: 'code:deleteResult',
-          id,
-          accepted: false,
-          error: 'File not found',
-        });
+        // No code file: the method is not there, nothing to delete
+        this._postMessage({ type: 'code:deleteResult', id, accepted: true });
         return;
       }
 
@@ -304,19 +307,20 @@ export class CodeHandlers {
         uri
       );
 
-      if (!symbols || !Array.isArray(symbols)) {
+      const method = Array.isArray(symbols) ? this._findSymbolByName(symbols, methodName) : null;
+      const unlocated = method ? null : this._unlocatedMethodError(document, methodName, fileExtension);
+      if (unlocated || !Array.isArray(symbols)) {
         this._postMessage({
           type: 'code:deleteResult',
           id,
           accepted: false,
-          error: 'Could not parse symbols',
+          error: unlocated ?? 'Could not parse symbols',
         });
         return;
       }
 
-      const method = this._findSymbolByName(symbols, methodName);
       if (!method) {
-        // Method not found, nothing to delete
+        // Method not in the file, nothing to delete
         this._postMessage({
           type: 'code:deleteResult',
           id,
@@ -424,7 +428,14 @@ export class CodeHandlers {
       );
 
       if (!symbols || !Array.isArray(symbols)) {
-        // Can't parse symbols - return empty for all
+        const unlocated = methodNames
+          .map((name) => this._unlocatedMethodError(document, name, fileExtension))
+          .find((error) => error !== null);
+        if (unlocated) {
+          this._postMessage({ type: 'code:deleteMethodsSilentResult', id, success: false, error: unlocated });
+          return;
+        }
+        // None of the methods is in the file - nothing to delete
         const deletedMethods: Record<string, string> = {};
         for (const name of methodNames) {
           deletedMethods[name] = '';
@@ -442,6 +453,17 @@ export class CodeHandlers {
       const symbolTargets = methodNames
         .map(name => ({ name, symbol: this._findSymbolByName(symbols, name) }))
         .filter((item): item is { name: string; symbol: vscode.DocumentSymbol } => item.symbol !== null);
+
+      // A method that is in the file but was not reported by the language extension
+      // cannot be deleted safely: refuse instead of leaving its code behind
+      for (const name of methodNames) {
+        if (symbolTargets.some((t) => t.name === name)) continue;
+        const unlocated = this._unlocatedMethodError(document, name, fileExtension);
+        if (unlocated) {
+          this._postMessage({ type: 'code:deleteMethodsSilentResult', id, success: false, error: unlocated });
+          return;
+        }
+      }
 
       // For C++ files, extend symbol ranges to include full function bodies
       const targets: Array<{ name: string; range: vscode.Range }> = [];
@@ -756,6 +778,20 @@ export class CodeHandlers {
    * Recursively find a symbol by name.
    * Handles both DocumentSymbol[] (modern) and guards against SymbolInformation[] (legacy).
    */
+  /**
+   * Methods are found through the language extension's symbols. When a method's name is in
+   * the file but no symbol was reported for it, the language extension is missing or still
+   * loading: say so, rather than treat the method as absent.
+   */
+  private _unlocatedMethodError(document: vscode.TextDocument, methodName: string, fileExtension: string): string | null {
+    if (!document.getText().includes(methodName)) return null;
+    const extension = LANGUAGE_EXTENSIONS[fileExtension] ?? `an extension for ${fileExtension} files`;
+    return (
+      `Could not locate ${methodName} in ${path.basename(document.uri.fsPath)}. GameScript finds methods through ` +
+      `the language extension: install ${extension}, or wait for it to finish loading, then try again.`
+    );
+  }
+
   private _findSymbolByName(
     symbols: vscode.DocumentSymbol[],
     name: string
