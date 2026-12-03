@@ -13,6 +13,7 @@ import * as path from 'path';
 import * as fs from 'fs';
 import * as crypto from 'crypto';
 import { getThemeStyles } from '../theme-styles.js';
+import { workspaceKey } from '../workspace-key.js';
 
 /**
  * Generate a cryptographic nonce for CSP.
@@ -66,6 +67,8 @@ export class WebviewHtmlBuilder {
     <script nonce="${nonce}">
       // Make VSCode API available globally before any other scripts run
       window.vscode = acquireVsCodeApi();
+      // Per-project state (e.g. the saved database connection) is kept under this key
+      window.gamescriptWorkspace = ${JSON.stringify(workspaceKey())};
     </script>
     `;
     html = html.replace('</head>', `${themeStyles}${vscodeSetup}</head>`);

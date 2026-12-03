@@ -12,7 +12,8 @@
  */
 
 import * as vscode from 'vscode';
-import { createHash, randomBytes } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
+import { workspaceHash, workspaceKey } from '../workspace-key.js';
 import { GameScriptMcpServer } from './server.js';
 
 const TOKEN_KEY = 'gamescript.mcp.token';
@@ -21,12 +22,6 @@ const BASE_PORT = 47801;
 const PORT_RANGE = 1000;
 
 let server: GameScriptMcpServer | null = null;
-
-/** Hash of the open workspace (file or first folder), or null for a window without one. */
-function workspaceHash(): string | null {
-  const uri = vscode.workspace.workspaceFile ?? vscode.workspace.workspaceFolders?.[0]?.uri;
-  return uri ? createHash('sha256').update(uri.toString()).digest('hex') : null;
-}
 
 /** The port a workspace uses when the setting is 0: stable for the workspace, different across them. */
 function automaticPort(): number {
@@ -43,7 +38,7 @@ function settings() {
 }
 
 function tokenKey(): string {
-  return `${TOKEN_KEY}.${workspaceHash()?.slice(0, 16) ?? 'no-workspace'}`;
+  return `${TOKEN_KEY}.${workspaceKey() || 'no-workspace'}`;
 }
 
 async function getToken(context: vscode.ExtensionContext, regenerate = false): Promise<string> {

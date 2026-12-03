@@ -89,17 +89,42 @@ export const connectionStatus: Readable<ConnectionStatus> = derived(
 // ============================================================================
 
 /**
+ * The saved connection is kept per project: the IDE sets window.gamescriptWorkspace to a key
+ * for the open project (localStorage is shared by every project's GameScript panel).
+ */
+function workspaceStorageKey(key: string): string {
+    const workspace = typeof window === 'undefined' ? '' : (window as { gamescriptWorkspace?: unknown }).gamescriptWorkspace;
+    return typeof workspace === 'string' && workspace !== '' ? `${key}:${workspace}` : key;
+}
+
+/**
+ * Before connections were saved per project, one connection was saved for all of them.
+ * Hand it to the first project opened since, so that one keeps reconnecting automatically.
+ */
+function adoptSharedConnectionConfig(): void {
+    const typeKey = workspaceStorageKey(LS_KEY_SETTINGS_DB_TYPE);
+    if (typeKey === LS_KEY_SETTINGS_DB_TYPE || localStorage.getItem(typeKey) !== null) return;
+    const type = localStorage.getItem(LS_KEY_SETTINGS_DB_TYPE);
+    const config = localStorage.getItem(LS_KEY_SETTINGS_DB_CONNECTION_CONFIG);
+    if (type === null || config === null) return;
+    localStorage.setItem(typeKey, type);
+    localStorage.setItem(workspaceStorageKey(LS_KEY_SETTINGS_DB_CONNECTION_CONFIG), config);
+    localStorage.removeItem(LS_KEY_SETTINGS_DB_TYPE);
+    localStorage.removeItem(LS_KEY_SETTINGS_DB_CONNECTION_CONFIG);
+}
+
+/**
  * Save connection config to localStorage for auto-reconnect.
  */
 function saveConnectionConfig(config: SavedConnectionConfig): void {
     if (typeof localStorage === 'undefined') return;
 
     try {
-        localStorage.setItem(LS_KEY_SETTINGS_DB_TYPE, config.type);
+        localStorage.setItem(workspaceStorageKey(LS_KEY_SETTINGS_DB_TYPE), config.type);
         // Don't save password for security
         const configToSave = { ...config };
         delete (configToSave as { password?: string }).password;
-        localStorage.setItem(LS_KEY_SETTINGS_DB_CONNECTION_CONFIG, JSON.stringify(configToSave));
+        localStorage.setItem(workspaceStorageKey(LS_KEY_SETTINGS_DB_CONNECTION_CONFIG), JSON.stringify(configToSave));
     } catch (error) {
         toastWarning('[Connection] Failed to save connection config:', error);
     }
@@ -112,8 +137,9 @@ function loadConnectionConfig(): SavedConnectionConfig | null {
     if (typeof localStorage === 'undefined') return null;
 
     try {
-        const type = localStorage.getItem(LS_KEY_SETTINGS_DB_TYPE) as DatabaseType | null;
-        const configJson = localStorage.getItem(LS_KEY_SETTINGS_DB_CONNECTION_CONFIG);
+        adoptSharedConnectionConfig();
+        const type = localStorage.getItem(workspaceStorageKey(LS_KEY_SETTINGS_DB_TYPE)) as DatabaseType | null;
+        const configJson = localStorage.getItem(workspaceStorageKey(LS_KEY_SETTINGS_DB_CONNECTION_CONFIG));
 
         if (!type || !configJson) return null;
 
@@ -132,8 +158,8 @@ function clearConnectionConfig(): void {
     if (typeof localStorage === 'undefined') return;
 
     try {
-        localStorage.removeItem(LS_KEY_SETTINGS_DB_TYPE);
-        localStorage.removeItem(LS_KEY_SETTINGS_DB_CONNECTION_CONFIG);
+        localStorage.removeItem(workspaceStorageKey(LS_KEY_SETTINGS_DB_TYPE));
+        localStorage.removeItem(workspaceStorageKey(LS_KEY_SETTINGS_DB_CONNECTION_CONFIG));
     } catch (error) {
         toastWarning('[Connection] Failed to clear connection config:', error);
     }

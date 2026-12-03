@@ -20,6 +20,7 @@ import kotlinx.coroutines.launch
 import org.cef.browser.CefBrowser
 import org.cef.browser.CefFrame
 import org.cef.handler.CefLoadHandlerAdapter
+import java.security.MessageDigest
 
 /**
  * Bidirectional message bridge between Kotlin and JavaScript.
@@ -59,6 +60,13 @@ class MessageBridge(
         }
     }
 
+    /** Short key for this project (SHA-256 of its base path), so the UI keeps per-project state apart. */
+    private fun workspaceKey(): String {
+        val id = project.basePath ?: return ""
+        val digest = MessageDigest.getInstance("SHA-256").digest(id.toByteArray(Charsets.UTF_8))
+        return digest.joinToString("") { "%02x".format(it) }.take(16)
+    }
+
     /**
      * Set up load handler to inject the bridge when the page loads.
      */
@@ -85,12 +93,16 @@ class MessageBridge(
 
         // Generate the JS code that calls our query handler
         val queryInjectCode = query.inject("msg")
+        val workspace = Gson().toJson(workspaceKey())
 
         val bridgeScript = """
             (function() {
                 if (window.jbCefBrowser) {
                     return;
                 }
+
+                // Per-project state (e.g. the saved database connection) is kept under this key
+                window.gamescriptWorkspace = $workspace;
 
                 window.jbCefBrowser = {
                     postMessage: function(msg) {
