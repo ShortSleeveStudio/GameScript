@@ -24,6 +24,8 @@ export interface McpServerOptions {
   port: number;
   token: string;
   version: string;
+  /** Name of the VS Code project this server belongs to (told to the client) */
+  project?: string;
 }
 
 function sameSecret(a: string, b: string): boolean {
@@ -39,10 +41,13 @@ function reject(res: ServerResponse, status: number, message: string): void {
 }
 
 /** One MCP server for one HTTP request (stateless mode requires a fresh one each time). */
-function createMcpServer(version: string): Server {
+function createMcpServer(version: string, project: string | undefined): Server {
+  const instructions = project
+    ? `${MCP_SERVER_INSTRUCTIONS} This server is the GameScript editor in the VS Code project "${project}".`
+    : MCP_SERVER_INSTRUCTIONS;
   const server = new Server(
     { name: 'gamescript', title: 'GameScript', version },
-    { capabilities: { tools: {} }, instructions: MCP_SERVER_INSTRUCTIONS }
+    { capabilities: { tools: {} }, instructions }
   );
 
   server.setRequestHandler(ListToolsRequestSchema, async () => ({
@@ -116,7 +121,7 @@ export class GameScriptMcpServer {
     const token = auth.startsWith('Bearer ') ? auth.slice('Bearer '.length).trim() : '';
     if (!token || !sameSecret(token, this.options.token)) return reject(res, 401, 'Missing or invalid token');
 
-    const server = createMcpServer(this.options.version);
+    const server = createMcpServer(this.options.version, this.options.project);
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     res.on('close', () => {
       void transport.close();

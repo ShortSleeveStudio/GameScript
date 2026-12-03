@@ -14,7 +14,7 @@ const port = await new Promise((resolve, reject) => {
   probe.on('error', reject);
 });
 const token = 'test-token-123';
-const server = new GameScriptMcpServer({ port, token, version: '9.9.9' });
+const server = new GameScriptMcpServer({ port, token, version: '9.9.9', project: 'Demo Game' });
 await server.start();
 const url = `http://127.0.0.1:${port}/mcp`;
 
@@ -29,6 +29,7 @@ try {
   const client = await connect({ Authorization: `Bearer ${token}` });
   assert.equal(client.getServerVersion()?.name, 'gamescript');
   assert.match(client.getInstructions() ?? '', /dialogue editor/);
+  assert.match(client.getInstructions() ?? '', /VS Code project "Demo Game"/);
   const { tools } = await client.listTools();
   assert.deepEqual(tools.map((t) => t.name), MCP_TOOL_DEFINITIONS.map((t) => t.name));
   const byName = new Map(tools.map((t) => [t.name, t]));

@@ -2,32 +2,56 @@
  * Starts GameScript's MCP server with the extension and keeps it in line with the settings
  * (`gamescript.mcp.enabled`, `gamescript.mcp.port`).
  *
- * The bearer token is generated once and kept in VS Code's secret storage, so the command
- * given to Claude Code (`GameScript: Copy Claude MCP Command`) stays valid across restarts.
+ * Each project (VS Code workspace) gets its own server address and token, so Claude Code in
+ * one project cannot reach the GameScript window of another:
+ * - the port defaults to one derived from the workspace (stable across sessions), or the
+ *   `gamescript.mcp.port` setting when set;
+ * - the bearer token is generated once per workspace and kept in VS Code's secret storage,
+ *   so the command given to Claude Code (`GameScript: Copy Claude MCP Command`) stays valid
+ *   across restarts. Claude Code stores it per project folder (`--scope local`).
  */
 
 import * as vscode from 'vscode';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { GameScriptMcpServer } from './server.js';
 
 const TOKEN_KEY = 'gamescript.mcp.token';
-const DEFAULT_PORT = 47801;
+/** Automatic ports are BASE_PORT .. BASE_PORT + PORT_RANGE - 1; windows without a folder use BASE_PORT. */
+const BASE_PORT = 47801;
+const PORT_RANGE = 1000;
 
 let server: GameScriptMcpServer | null = null;
+
+/** Hash of the open workspace (file or first folder), or null for a window without one. */
+function workspaceHash(): string | null {
+  const uri = vscode.workspace.workspaceFile ?? vscode.workspace.workspaceFolders?.[0]?.uri;
+  return uri ? createHash('sha256').update(uri.toString()).digest('hex') : null;
+}
+
+/** The port a workspace uses when the setting is 0: stable for the workspace, different across them. */
+function automaticPort(): number {
+  const hash = workspaceHash();
+  return hash ? BASE_PORT + (parseInt(hash.slice(0, 8), 16) % PORT_RANGE) : BASE_PORT;
+}
 
 function settings() {
   const config = vscode.workspace.getConfiguration('gamescript.mcp');
   return {
     enabled: config.get<boolean>('enabled', true),
-    port: config.get<number>('port', DEFAULT_PORT),
+    port: config.get<number>('port', 0) || automaticPort(),
   };
 }
 
+function tokenKey(): string {
+  return `${TOKEN_KEY}.${workspaceHash()?.slice(0, 16) ?? 'no-workspace'}`;
+}
+
 async function getToken(context: vscode.ExtensionContext, regenerate = false): Promise<string> {
-  let token = regenerate ? undefined : await context.secrets.get(TOKEN_KEY);
+  const key = tokenKey();
+  let token = regenerate ? undefined : await context.secrets.get(key);
   if (!token) {
     token = randomBytes(32).toString('hex');
-    await context.secrets.store(TOKEN_KEY, token);
+    await context.secrets.store(key, token);
   }
   return token;
 }
@@ -51,29 +75,35 @@ async function restartNow(context: vscode.ExtensionContext): Promise<void> {
     port,
     token: await getToken(context),
     version: String(context.extension.packageJSON.version ?? '0.0.0'),
+    project: vscode.workspace.name,
   });
   try {
     await candidate.start();
     server = candidate;
   } catch (error) {
-    const reason = (error as NodeJS.ErrnoException).code === 'EADDRINUSE' ? `port ${port} is already in use` : String(error);
+    const inUse = (error as NodeJS.ErrnoException).code === 'EADDRINUSE';
+    const reason = inUse ? `port ${port} is already in use, by another program or GameScript window` : String(error);
     void vscode.window.showWarningMessage(
-      `GameScript: the MCP server for Claude could not start (${reason}). Change "gamescript.mcp.port" in Settings.`
+      `GameScript: the MCP server for Claude could not start (${reason}). Set "gamescript.mcp.port" in this workspace's settings.`
     );
   }
 }
 
 function claudeCommand(url: string, token: string): string {
-  return `claude mcp add --transport http gamescript ${url} --header "Authorization: Bearer ${token}"`;
+  return `claude mcp add --scope local --transport http gamescript ${url} --header "Authorization: Bearer ${token}"`;
 }
 
 export function activateMcp(context: vscode.ExtensionContext): void {
+  // Tokens used to be shared by all workspaces; each workspace now has its own
+  void context.secrets.delete(TOKEN_KEY);
   void restart(context);
 
   context.subscriptions.push(
     vscode.workspace.onDidChangeConfiguration((event) => {
       if (event.affectsConfiguration('gamescript.mcp')) void restart(context);
     }),
+    // The first folder decides the automatic port and the token
+    vscode.workspace.onDidChangeWorkspaceFolders(() => void restart(context)),
 
     vscode.commands.registerCommand('gamescript.copyMcpCommand', async () => {
       if (!server) {
@@ -82,7 +112,7 @@ export function activateMcp(context: vscode.ExtensionContext): void {
       }
       await vscode.env.clipboard.writeText(claudeCommand(server.url, await getToken(context)));
       void vscode.window.showInformationMessage(
-        'GameScript: copied the command that connects Claude Code to GameScript. Run it in a terminal.'
+        "GameScript: copied the command that connects Claude Code to this window's GameScript. Run it in a terminal in this project's folder."
       );
     }),
 

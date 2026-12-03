@@ -35,6 +35,8 @@ import {
   propertyTemplates,
   propertyValues,
 } from '$lib/crud';
+import { get } from 'svelte/store';
+import { connectedDatabase } from '$lib/stores/connection.js';
 import { findLocaleByCode, requireActor, requireConversation } from '../lookups.js';
 import {
   McpInputError,
@@ -61,7 +63,14 @@ export async function listConversations(args: Record<string, unknown>): Promise<
   const allNodes = await nodes.getAll();
   const counts = new Map<number, number>();
   for (const node of allNodes) counts.set(node.parent, (counts.get(node.parent) ?? 0) + 1);
+  const database = get(connectedDatabase);
   return {
+    database:
+      database?.type === 'sqlite'
+        ? { type: 'sqlite', path: database.filepath ?? null }
+        : database?.type === 'postgres'
+          ? { type: 'postgres', host: database.host ?? null, port: database.port ?? null, database: database.database ?? null }
+          : null,
     conversations: all
       .filter((c) => includeDeleted || !c.is_deleted)
       .map((c) => ({

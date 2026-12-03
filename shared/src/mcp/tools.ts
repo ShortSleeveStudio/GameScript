@@ -107,7 +107,8 @@ export const MCP_TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
     name: 'list_conversations',
     title: 'List conversations',
     description:
-      'List the conversations in the open GameScript project (id, name, node count). ' +
+      'List the conversations in the open GameScript project (id, name, node count), and which ' +
+      'database is open (check it is the project the user means). ' +
       'Deleted conversations (in the bin) are left out unless includeDeleted is true.',
     inputSchema: input({ includeDeleted: bool('Also list conversations in the bin') }),
     annotations: READ,

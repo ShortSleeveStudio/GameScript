@@ -48,10 +48,10 @@
         },
         "gamescript.mcp.port": {
           "type": "number",
-          "default": 47801,
-          "minimum": 1024,
+          "default": 0,
+          "minimum": 0,
           "maximum": 65535,
-          "description": "Port for GameScript's MCP server."
+          "description": "Port for GameScript's MCP server. 0: automatic, a port derived from the workspace, so each project's window has its own. Set it in Workspace settings if the automatic port is taken."
         }
       }
     },

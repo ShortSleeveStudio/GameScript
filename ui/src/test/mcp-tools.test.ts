@@ -10,7 +10,7 @@ import {
   type Node,
 } from '@gamescript/shared';
 import { localizations, locales, snapshotOutputPath } from '$lib/crud';
-import { dbConnected, isConnecting } from '$lib/stores/connection.js';
+import { connectedDatabase, dbConnected, isConnecting } from '$lib/stores/connection.js';
 import { undo } from '$lib/undo';
 import { callTool, handleMcpRequest, listToolDefinitions, MCP_TOOL_IMPLEMENTATIONS } from '$lib/mcp/index.js';
 import { chain, conversationWithNodes, count, enableCodeFolder, row } from './fixtures.js';
@@ -84,9 +84,13 @@ describe('MCP tools: read', () => {
       [`locale_${locale.id}_form_other_other`]: 'Bonjour',
     } as unknown as Partial<Localization>);
 
+    connectedDatabase.set({ type: 'sqlite', filepath: '/projects/game/dialogue.db' });
     expect(await call('list_conversations')).toEqual({
+      database: { type: 'sqlite', path: '/projects/game/dialogue.db' },
       conversations: [{ id: conversation.id, name: 'Intro', deleted: false, nodeCount: 3, notes: null }],
     });
+    connectedDatabase.set(null);
+    expect((await call('list_conversations')).database).toBeNull();
 
     const data = await call('get_conversation_graph', { conversationId: conversation.id, locale: 'fr' });
     expect(data.nodes.length).toBe(3);

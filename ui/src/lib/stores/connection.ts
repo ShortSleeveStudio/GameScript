@@ -33,6 +33,9 @@ export interface SavedConnectionConfig {
     // Note: password is NOT saved for security reasons
 }
 
+/** The database the open connection was made to (null when not connected or not known). */
+export const connectedDatabase: Writable<SavedConnectionConfig | null> = writable(null);
+
 /** Connection request from the UI. Uses `username`; mapped to DatabaseConfig.user for the backend. */
 export interface ConnectRequest {
     type: DatabaseType;
@@ -168,6 +171,8 @@ export function initConnectionStores(onConnected?: (type: DatabaseType) => void)
         // Call the callback to update database dialect
         onConnectedCallback?.(type);
 
+        connectedDatabase.set(pendingConfig);
+
         // Save the connection config for auto-reconnect
         if (pendingConfig) {
             saveConnectionConfig(pendingConfig);
@@ -183,6 +188,7 @@ export function initConnectionStores(onConnected?: (type: DatabaseType) => void)
         connectionEpoch.update((n) => n + 1);
         dbConnected.set(false);
         dbType.set(null);
+        connectedDatabase.set(null);
         isConnecting.set(false);
         // Don't clear the saved config on disconnect - user might want to reconnect
     });
