@@ -98,8 +98,9 @@ export async function getConversationGraph(args: Record<string, unknown>): Promi
   const texts = new Map((await localizations.getByParent(conversationId)).map((l) => [l.id, l]));
   const actorNames = new Map((await actors.getAll()).map((a) => [a.id, a.name]));
 
-  const text = (localizationId: number | null) => {
-    if (localizationId === null) return undefined;
+  // A NULL column can arrive as null or be missing (Rider's database bridge leaves it out)
+  const text = (localizationId: number | null | undefined) => {
+    if (localizationId == null) return undefined;
     const loc = texts.get(localizationId);
     return {
       textId: localizationId,
@@ -148,10 +149,10 @@ export async function listActors(): Promise<unknown> {
     actors: (await actors.getAll()).map((a) => ({
       actorId: a.id,
       name: a.name,
-      color: a.color,
-      gender: a.grammatical_gender,
+      color: a.color ?? null,
+      gender: a.grammatical_gender ?? null,
       notes: a.notes ?? null,
-      localizedNameTextId: a.localized_name,
+      localizedNameTextId: a.localized_name ?? null,
     })),
   };
 }
@@ -162,7 +163,7 @@ export async function listLocales(): Promise<unknown> {
       localeId: l.id,
       code: l.name,
       source: l.id === DB_DEFAULT_LOCALE_ID,
-      localizedNameTextId: l.localized_name,
+      localizedNameTextId: l.localized_name ?? null,
     })),
   };
 }
@@ -212,7 +213,7 @@ export async function getText(args: Record<string, unknown>): Promise<unknown> {
     await requireConversation(conversationId);
     rows = await localizations.getByParent(conversationId);
   } else {
-    rows = (await localizations.getAll()).filter((l) => l.parent === null && !l.is_system_created);
+    rows = (await localizations.getAll()).filter((l) => l.parent == null && !l.is_system_created);
   }
   rows.sort((a, b) => a.id - b.id);
 
@@ -225,7 +226,7 @@ export async function getText(args: Record<string, unknown>): Promise<unknown> {
     texts: page.map((l) => ({
       textId: l.id,
       name: l.name ?? null,
-      conversationId: l.parent,
+      conversationId: l.parent ?? null,
       systemOwned: Boolean(l.is_system_created),
       subjectActorId: l.subject_actor ?? null,
       subjectGender: l.subject_gender ?? null,
@@ -251,7 +252,7 @@ export async function listProperties(): Promise<unknown> {
       type: propertyTypeName(t.type),
       predefinedValues: values
         .filter((v) => v.template_id === t.id)
-        .map((v) => ({ predefinedValueId: v.id, value: propertyValues.getRawValue(v, t.type) })),
+        .map((v) => ({ predefinedValueId: v.id, value: propertyValues.getRawValue(v, t.type) ?? null })),
     })),
   };
 }
@@ -277,8 +278,8 @@ export async function getProperties(args: Record<string, unknown>): Promise<unkn
         propertyId: p.template,
         name: template?.name ?? null,
         ...(p.is_reference
-          ? { predefinedValueId: p.reference_value }
-          : { value: template ? propertyValues.getRawValue({ ...p, template_id: p.template }, template.type) : null }),
+          ? { predefinedValueId: p.reference_value ?? null }
+          : { value: template ? (propertyValues.getRawValue({ ...p, template_id: p.template }, template.type) ?? null) : null }),
       };
     }),
   };

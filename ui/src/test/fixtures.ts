@@ -11,7 +11,7 @@ import { testBridge } from './test-bridge.js';
 /** All rows of a table (straight from the database). */
 export async function rows<T = Row>(table: TableRef | string, where = ''): Promise<T[]> {
   const name = typeof table === 'string' ? table : table.name;
-  return testBridge.query<T>(`SELECT * FROM "${name}" ${where}`);
+  return testBridge.rawQuery<T>(`SELECT * FROM "${name}" ${where}`);
 }
 
 export async function row<T = Row>(table: TableRef | string, id: number): Promise<T | undefined> {

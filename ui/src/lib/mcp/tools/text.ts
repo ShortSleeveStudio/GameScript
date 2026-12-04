@@ -130,9 +130,9 @@ export async function updateText(args: Record<string, unknown>): Promise<unknown
   return {
     textId: updated.id,
     name: updated.name,
-    conversationId: updated.parent,
-    subjectActorId: updated.subject_actor,
-    subjectGender: updated.subject_gender,
+    conversationId: updated.parent ?? null,
+    subjectActorId: updated.subject_actor ?? null,
+    subjectGender: updated.subject_gender ?? null,
     templated: Boolean(updated.is_templated),
   };
 }

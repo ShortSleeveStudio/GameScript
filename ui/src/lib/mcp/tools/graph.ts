@@ -201,7 +201,7 @@ export async function setNodeType(args: Record<string, unknown>): Promise<unknow
   await requireNode(nodeId);
   await nodes.updateType(nodeId, type);
   const node = await requireNode(nodeId);
-  return { nodeId, type: node.type, voiceTextId: node.voice_text, responseTextId: node.ui_response_text };
+  return { nodeId, type: node.type, voiceTextId: node.voice_text ?? null, responseTextId: node.ui_response_text ?? null };
 }
 
 // ============================================================================

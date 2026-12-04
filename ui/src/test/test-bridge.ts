@@ -56,6 +56,7 @@ export class TestBridge {
     this.notifications.length = 0;
     this.acceptDeletePreview = true;
     this.methodsLocatable = true;
+    this.omitNulls = process.env.GAMESCRIPT_TEST_OMIT_NULLS === '1';
   }
 
   async close(): Promise<void> {
@@ -72,8 +73,20 @@ export class TestBridge {
   // Database (same contract as ExtensionBridge)
   // ==========================================================================
 
+  /** Rows exactly as stored, for test assertions (never has NULL columns left out). */
+  async rawQuery<T = unknown>(sql: string): Promise<T[]> {
+    return this.db.query<T>(sql, [], undefined);
+  }
+
+  /** true: leave NULL columns out of rows, as the Rider plugin's database bridge does */
+  omitNulls = process.env.GAMESCRIPT_TEST_OMIT_NULLS === '1';
+
   async query<T = unknown>(sql: string, params?: unknown[], context?: TransactionContext): Promise<T[]> {
-    return this.db.query<T>(sql, params, context?.id);
+    const rows = await this.db.query<T>(sql, params, context?.id);
+    if (!this.omitNulls) return rows;
+    return rows.map((row) =>
+      Object.fromEntries(Object.entries(row as Record<string, unknown>).filter(([, v]) => v !== null))
+    ) as T[];
   }
 
   async exec(sql: string, _meta?: unknown, context?: TransactionContext): Promise<void> {
@@ -87,7 +100,13 @@ export class TestBridge {
     _meta?: unknown,
     context?: TransactionContext
   ): Promise<DbResult> {
-    return (await this.db.run(sql, params, returning, context?.id)) as DbResult;
+    const result = (await this.db.run(sql, params, returning, context?.id)) as DbResult & { rows?: unknown[] };
+    if (this.omitNulls && Array.isArray(result.rows)) {
+      result.rows = result.rows.map((row) =>
+        Object.fromEntries(Object.entries(row as Record<string, unknown>).filter(([, v]) => v !== null))
+      ) as DbResult['rows'];
+    }
+    return result;
   }
 
   async batch(statements: Array<{ sql: string; params?: unknown[] }>): Promise<number[]> {

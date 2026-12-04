@@ -101,6 +101,19 @@ describe('MCP tools: read', () => {
     expect(data.nodes.find((n: any) => n.type === 'root').voiceText).toBeUndefined();
   });
 
+  it('reads rows whose NULL columns are left out (as Rider sends them)', async () => {
+    testBridge.omitNulls = true;
+    const { conversationId } = await newConversation();
+    const { textId } = await call('create_text', { name: 'ui.ok', text: 'OK' });
+    const graph = await call('get_conversation_graph', { conversationId });
+    expect(graph.nodes[0].type).toBe('root');
+    expect(graph.nodes[0].voiceText).toBeUndefined();
+    expect(graph.nodes[0].notes).toBeNull();
+    const standalone = await call('get_text', { standalone: true });
+    expect(standalone.texts.map((t: any) => t.textId)).toEqual([textId]);
+    expect(standalone.texts[0]).toMatchObject({ conversationId: null, subjectActorId: null });
+  });
+
   it('reports bad input, unknown tools and a closed database as errors', async () => {
     expect(await fails('get_conversation_graph', { conversationId: 'x' })).toBe('"conversationId" must be an integer');
     expect(await fails('get_conversation_graph', { conversationId: 999 })).toBe('Conversation 999 not found');

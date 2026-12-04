@@ -120,7 +120,7 @@ describe('copy and paste', () => {
     const pasted = all.filter((n) => !stored.some((s) => s.id === n.id) && n.type !== 'root');
     expect(pasted.length).toBe(2);
     const logic = pasted.find((n) => n.type === 'logic')!;
-    expect(logic.voice_text).toBeNull();
+    expect((await row<Node>(TABLE_NODES, logic.id))!.voice_text).toBeNull();
     const dialogue = pasted.find((n) => n.type === 'dialogue')!;
     expect(dialogue.actor).toBe(1); // default actor
   });
