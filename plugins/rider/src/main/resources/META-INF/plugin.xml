@@ -15,6 +15,7 @@
             <li>SQLite and PostgreSQL database support</li>
             <li>Binary snapshot export for Unity runtime</li>
             <li>Localization management</li>
+            <li>Claude Code integration through a local MCP server</li>
         </ul>
     ]]></description>
 

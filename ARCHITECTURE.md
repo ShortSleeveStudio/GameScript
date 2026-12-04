@@ -196,6 +196,29 @@ V3 introduces a complete text resolution system that runs identically in all thr
 **Result**: `OnSpeech` receives fully resolved `voiceText`; `OnDecision` receives `ChoiceRef` / choice dicts carrying pre-resolved `ui_response_text`. Conditions and actions access resolved text via `IDialogueContext.VoiceText` / `UIResponseText`.
 
 
+### 11. Data Rules
+
+Every write goes through the crud layer (`ui/src/lib/crud/`); components, grids and stores never write data directly. The rules themselves are pure functions in `shared/src/rules/` that throw `DataRuleError`; `crud-rules.ts` loads the current rows and runs them for creates, updates, deletes and undo/redo restores. So the editor and automation (the MCP server) can never put a project into an invalid state.
+
+- Updates go through `updateRowsTracked`: only changed columns are written, rules are checked, and undo/redo reverts only those columns.
+- Deletes that cannot be undone (actors, tag categories/values, properties, predefined values, permanent conversation delete, localization import) require `{ confirmed: true }` and have `get...Impact` functions for confirmation prompts.
+- Tests: `ui/src/test/` runs the crud layer against a real SQLite database.
+
+### 12. MCP Server (Claude)
+
+Both IDE plugins run a local MCP server (Streamable HTTP, stateless, JSON responses) that relays tool calls to the GameScript webview, which runs them through the crud layer. Tool calls therefore follow the data rules, update the open panels live and are undoable.
+
+```
+Claude Code ──HTTP──▶ IDE plugin MCP server ──mcp:call──▶ webview (ui/src/lib/mcp) ──▶ crud ──▶ database
+                     (127.0.0.1, token)      ◀─mcp:result─
+```
+
+- **Tool definitions**: `shared/src/mcp/tools.ts` (listed without the panel open). Implementations: `ui/src/lib/mcp/tools/`; they call crud functions only.
+- **VS Code**: `plugins/vscode/src/mcp/` (MCP TypeScript SDK). **Rider**: `plugins/rider/.../mcp/` (Kotlin, same protocol and checks).
+- **Security**: loopback only, bearer token, requests with an `Origin` header or an unexpected `Host` are refused.
+- **Per project**: port derived from the workspace/project path (setting overrides it), token per project; the webview's saved connection is also kept per project.
+- Calls run one at a time in the webview; the first call opens the editor if needed.
+
 ### Reactivity Guidelines
 
 **Reactivity follows meaning, not structure.** Ask: "What meaningful change requires this work?"

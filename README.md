@@ -241,6 +241,29 @@ Once configured, the **Google Sheets** dropdown menu in the Localization Editor 
 
 The spreadsheet will have columns matching your locales (ID, Name, English, French, etc.).
 
+## Using GameScript with Claude
+
+GameScript includes an MCP server, so [Claude Code](https://claude.com/claude-code) can read and edit your dialogue: write conversations, add and connect nodes, translate text, manage actors, locales, properties and tags, add conditions and actions, and export snapshots.
+
+Claude's changes go through the same rules as the editor, appear live in the GameScript panel, and can be undone there with **Ctrl+Z**. A few deletes cannot be undone (actors, tag categories and values, properties and their predefined values, permanently deleting a conversation, and bulk text import); for those, Claude first reports what would be lost and must get your confirmation.
+
+### Connecting Claude Code
+
+1. Open your project in VS Code or Rider and connect a database in the GameScript panel.
+2. Run **GameScript: Copy Claude MCP Command** (VS Code: Command Palette; Rider: **Tools** menu).
+3. Paste the copied command into a terminal **in your project's folder** and run it. It registers GameScript with Claude Code for that folder.
+4. Start `claude` in that folder and ask, for example: *"Add a short conversation where the shopkeeper greets the player and offers two choices."*
+
+If the GameScript editor is closed, the first request opens it.
+
+### How it works and settings
+
+- The server runs inside the IDE plugin, listens on `127.0.0.1` only and requires a token (included in the copied command).
+- Each project gets its own port and token, so Claude Code in one project cannot reach another project's GameScript. Each project also remembers its own database connection.
+- Settings (VS Code: `gamescript.mcp.enabled`, `gamescript.mcp.port`; Rider: **Settings → Tools → GameScript**): turn the server off, or set a port if the automatic one is taken (`0` = automatic).
+- **Regenerate Claude MCP Token** replaces the token; run the copy command again and re-add the server in Claude Code.
+- Conditions and actions: Claude enables a method on a node, then writes its body in the conversation's code file. In VS Code this needs the language extension for your engine's code (e.g. C# for Unity), which GameScript uses to find methods.
+
 ## Features
 
 - **Visual Graph Editor** - Node-based dialogue authoring with drag-and-drop
@@ -252,6 +275,8 @@ The spreadsheet will have columns matching your locales (ID, Name, English, Fren
 - **Binary Snapshots** - FlatBuffers format for zero-copy runtime access
 - **Hot Reload** - Automatic export on save, instant updates in-engine
 - **Undo/Redo** - Full history with multiplayer resilience
+- **Data Rules** - Every change is checked by the same rules, whether made in the editor or by automation
+- **Claude Integration** - Local MCP server so Claude Code can read and edit your dialogue (see [Using GameScript with Claude](#using-gamescript-with-claude))
 - **Golden Layout UI** - Customizable panel arrangement
 
 ## Text Resolution System
@@ -356,6 +381,8 @@ TypeScript package containing:
 - Database schema types
 - SQL query builders
 - FlatBuffer type definitions
+- Data rules (`src/rules/`) enforced by the UI's crud layer
+- MCP tool definitions (`src/mcp/`), also written to `dist/mcp-tools.json` for the Rider plugin
 - Shared utilities
 
 ### VS Code Plugin (`plugins/vscode/`)
@@ -365,6 +392,7 @@ Extension providing:
 - SQLite and PostgreSQL database connections
 - File system access for code generation
 - Binary snapshot export
+- Local MCP server for Claude Code (`src/mcp/`)
 
 ### Rider Plugin (`plugins/rider/`)
 
@@ -372,6 +400,7 @@ Kotlin-based plugin for JetBrains Rider:
 - JCEF browser hosting the UI
 - Same database and file system capabilities as VS Code
 - Native IDE integration
+- Local MCP server for Claude Code (`mcp/`)
 
 ### Unity Runtime (`runtimes/unity/`)
 
@@ -511,7 +540,18 @@ pnpm --filter @gamescript/ui test
 
 # Shared package tests
 pnpm --filter @gamescript/shared test
+
+# UI tests with database rows shaped like Rider's (NULL columns left out)
+pnpm --filter @gamescript/ui test:rider-rows
+
+# VS Code extension: MCP server over HTTP with the MCP SDK client
+pnpm --filter ./plugins/vscode test:mcp
+
+# Rider plugin: unit tests, including the MCP server
+cd plugins/rider && ./gradlew test
 ```
+
+The UI tests run the real crud code against SQLite through the VS Code extension's database layer and need Node 20.19 or newer.
 
 ### Testing VS Code Extension
 
