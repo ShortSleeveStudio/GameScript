@@ -16,7 +16,12 @@ import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { MCP_SERVER_INSTRUCTIONS, MCP_TOOL_DEFINITIONS } from '@gamescript/shared';
-import { webviewRpc } from './webview-rpc.js';
+
+/** Result of running a tool in the GameScript webview. */
+export type McpOutcome = { ok: true; data: unknown } | { ok: false; error: string };
+
+/** Runs one tool in the GameScript webview (the host's relay). */
+export type McpToolRunner = (tool: string, args: Record<string, unknown>) => Promise<McpOutcome>;
 
 export const MCP_PATH = '/mcp';
 
@@ -24,8 +29,12 @@ export interface McpServerOptions {
   port: number;
   token: string;
   version: string;
-  /** Name of the VS Code project this server belongs to (told to the client) */
+  /** Name of the project this server belongs to (told to the client) */
   project?: string;
+  /** The app the project is open in, as the client is told (default: VS Code) */
+  host?: string;
+  /** Runs a tool in the GameScript webview */
+  callTool: McpToolRunner;
 }
 
 function sameSecret(a: string, b: string): boolean {
@@ -41,9 +50,10 @@ function reject(res: ServerResponse, status: number, message: string): void {
 }
 
 /** One MCP server for one HTTP request (stateless mode requires a fresh one each time). */
-function createMcpServer(version: string, project: string | undefined): Server {
+function createMcpServer(options: McpServerOptions): Server {
+  const { version, project, callTool } = options;
   const instructions = project
-    ? `${MCP_SERVER_INSTRUCTIONS} This server is the GameScript editor in the VS Code project "${project}".`
+    ? `${MCP_SERVER_INSTRUCTIONS} This server is the GameScript editor in the ${options.host ?? 'VS Code'} project "${project}".`
     : MCP_SERVER_INSTRUCTIONS;
   const server = new Server(
     { name: 'gamescript', title: 'GameScript', version },
@@ -59,7 +69,7 @@ function createMcpServer(version: string, project: string | undefined): Server {
     if (!MCP_TOOL_DEFINITIONS.some((t) => t.name === name)) {
       return { content: [{ type: 'text' as const, text: `Unknown tool "${name}"` }], isError: true };
     }
-    const outcome = await webviewRpc.call(name, (request.params.arguments ?? {}) as Record<string, unknown>);
+    const outcome = await callTool(name, (request.params.arguments ?? {}) as Record<string, unknown>);
     if (!outcome.ok) {
       return { content: [{ type: 'text' as const, text: outcome.error }], isError: true };
     }
@@ -121,7 +131,7 @@ export class GameScriptMcpServer {
     const token = auth.startsWith('Bearer ') ? auth.slice('Bearer '.length).trim() : '';
     if (!token || !sameSecret(token, this.options.token)) return reject(res, 401, 'Missing or invalid token');
 
-    const server = createMcpServer(this.options.version, this.options.project);
+    const server = createMcpServer(this.options);
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     res.on('close', () => {
       void transport.close();

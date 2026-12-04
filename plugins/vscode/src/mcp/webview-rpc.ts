@@ -10,7 +10,7 @@ import * as vscode from 'vscode';
 import type { IncomingMessage, McpResultMessage } from '@gamescript/shared';
 import { GameScriptPanel } from '../panel.js';
 
-export type McpOutcome = { ok: true; data: unknown } | { ok: false; error: string };
+import type { McpOutcome } from './server.js';
 
 interface Pending {
   resolve: (outcome: McpOutcome) => void;

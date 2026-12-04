@@ -15,6 +15,7 @@ import * as vscode from 'vscode';
 import { randomBytes } from 'node:crypto';
 import { workspaceHash, workspaceKey } from '../workspace-key.js';
 import { GameScriptMcpServer } from './server.js';
+import { webviewRpc } from './webview-rpc.js';
 
 const TOKEN_KEY = 'gamescript.mcp.token';
 /** Automatic ports are BASE_PORT .. BASE_PORT + PORT_RANGE - 1; windows without a folder use BASE_PORT. */
@@ -71,6 +72,7 @@ async function restartNow(context: vscode.ExtensionContext): Promise<void> {
     token: await getToken(context),
     version: String(context.extension.packageJSON.version ?? '0.0.0'),
     project: vscode.workspace.name,
+    callTool: (tool, args) => webviewRpc.call(tool, args),
   });
   try {
     await candidate.start();

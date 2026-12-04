@@ -3,7 +3,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { MCP_TOOL_DEFINITIONS } from '@gamescript/shared';
 import { GameScriptMcpServer } from '../../src/mcp/server.ts';
-import { calls } from './stub-rpc.mjs';
+import { calls, webviewRpc } from './stub-rpc.mjs';
 
 const { createServer } = await import('node:net');
 const port = await new Promise((resolve, reject) => {
@@ -14,7 +14,13 @@ const port = await new Promise((resolve, reject) => {
   probe.on('error', reject);
 });
 const token = 'test-token-123';
-const server = new GameScriptMcpServer({ port, token, version: '9.9.9', project: 'Demo Game' });
+const server = new GameScriptMcpServer({
+  port,
+  token,
+  version: '9.9.9',
+  project: 'Demo Game',
+  callTool: (tool, args) => webviewRpc.call(tool, args),
+});
 await server.start();
 const url = `http://127.0.0.1:${port}/mcp`;
 
