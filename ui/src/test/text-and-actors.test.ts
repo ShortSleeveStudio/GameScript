@@ -43,14 +43,17 @@ describe('locales', () => {
   it('undo of a delete brings the locale\'s text back', async () => {
     const { locale } = await locales.create('es');
     const column = `locale_${locale.id}_form_other_other`;
-    const { nodes: [a] } = await conversationWithNodes(1);
+    const { nodes: [a, b] } = await conversationWithNodes(2);
     await localizations.updatePartial(a.voice_text!, { [column]: 'Hola' } as Partial<Localization>);
+    // An empty string is a stored value too: undo puts it back as it was, not as NULL
+    await localizations.updatePartial(b.voice_text!, { [column]: '' } as Partial<Localization>);
 
     await locales.remove(locale.id);
     expect(await row(TABLE_LOCALES, locale.id)).toBeUndefined();
     expect(await undo()).toBe(true);
     expect(await row(TABLE_LOCALES, locale.id)).toBeDefined();
     expect((await row<Record<string, unknown>>(TABLE_LOCALIZATIONS, a.voice_text!))?.[column]).toBe('Hola');
+    expect((await row<Record<string, unknown>>(TABLE_LOCALIZATIONS, b.voice_text!))?.[column]).toBe('');
 
     expect(await redo()).toBe(true);
     expect(await row(TABLE_LOCALES, locale.id)).toBeUndefined();

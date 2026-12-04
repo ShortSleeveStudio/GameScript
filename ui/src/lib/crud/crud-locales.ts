@@ -190,22 +190,19 @@ export async function remove(localeId: number): Promise<void> {
 
 /** Every localization's non-empty text in the given locale columns, as partial rows. */
 async function captureLocaleText(columns: readonly string[]): Promise<Array<Partial<Localization> & { id: number }>> {
-  // Only rows with text in one of these columns
+  // Only rows with a value in one of these columns. Every stored value is kept, empty strings
+  // included, so undo puts back exactly what was there.
   let filter = query<Localization>().where(columns[0] as keyof Localization).isNotNull();
   for (const col of columns.slice(1)) filter = filter.or(col as keyof Localization).isNotNull();
   const all = await db.select<Localization>(TABLE_LOCALIZATIONS, filter.build());
   const rows: Array<Partial<Localization> & { id: number }> = [];
   for (const loc of all) {
     const row: Record<string, unknown> = { id: loc.id };
-    let hasText = false;
     for (const col of columns) {
       const value = (loc as Record<string, unknown>)[col];
-      if (value !== null && value !== undefined && value !== '') {
-        row[col] = value;
-        hasText = true;
-      }
+      if (value !== null && value !== undefined) row[col] = value;
     }
-    if (hasText) rows.push(row as Partial<Localization> & { id: number });
+    if (Object.keys(row).length > 1) rows.push(row as Partial<Localization> & { id: number });
   }
   return rows;
 }
