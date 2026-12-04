@@ -6,6 +6,7 @@ import {
   type Locale,
   type LocalePrincipal,
   type Localization,
+  type TransactionContext,
   TABLE_LOCALIZATIONS,
   TABLE_LOCALES,
   TABLE_LOCALE_PRINCIPAL,
@@ -84,7 +85,7 @@ export async function create(code: string): Promise<CreateLocaleResult> {
   let capturedLocalization: Localization = { ...localization };
   const columns = localeIdToColumns(capturedLocale.id).all;
   // Text entered in the new locale before undo, so redo brings it back
-  let capturedText: Array<Partial<Localization> & { id: number }> = [];
+  let capturedText: LocaleText = [];
 
   registerUndoable(
     new Undoable(
@@ -92,8 +93,7 @@ export async function create(code: string): Promise<CreateLocaleResult> {
       async () => {
         const current = await db.selectById<Localization>(TABLE_LOCALIZATIONS, capturedLocalization.id);
         if (current) capturedLocalization = { ...current };
-        capturedText = await captureLocaleText(columns);
-        await deleteInternal(capturedLocale.id);
+        capturedText = await deleteInternal(capturedLocale.id);
       },
       async () => {
         // The code may have been taken since
@@ -151,9 +151,7 @@ export async function remove(localeId: number): Promise<void> {
   const localization = locale.localized_name
     ? await db.selectById<Localization>(TABLE_LOCALIZATIONS, locale.localized_name)
     : null;
-  let capturedText = await captureLocaleText(columns);
-
-  await deleteInternal(localeId);
+  let capturedText = await deleteInternal(localeId);
 
   const capturedLocale = { ...locale };
   const capturedLocalization = localization ? { ...localization } : null;
@@ -181,20 +179,21 @@ export async function remove(localeId: number): Promise<void> {
         });
       },
       async () => {
-        capturedText = await captureLocaleText(columns);
-        await deleteInternal(capturedLocale.id);
+        capturedText = await deleteInternal(capturedLocale.id);
       }
     )
   );
 }
 
-/** Every localization's non-empty text in the given locale columns, as partial rows. */
-async function captureLocaleText(columns: readonly string[]): Promise<Array<Partial<Localization> & { id: number }>> {
+type LocaleText = Array<Partial<Localization> & { id: number }>;
+
+/** Every localization's stored text in the given locale columns, as partial rows. */
+async function captureLocaleText(columns: readonly string[], tx: TransactionContext): Promise<LocaleText> {
   // Only rows with a value in one of these columns. Every stored value is kept, empty strings
   // included, so undo puts back exactly what was there.
   let filter = query<Localization>().where(columns[0] as keyof Localization).isNotNull();
   for (const col of columns.slice(1)) filter = filter.or(col as keyof Localization).isNotNull();
-  const all = await db.select<Localization>(TABLE_LOCALIZATIONS, filter.build());
+  const all = await db.select<Localization>(TABLE_LOCALIZATIONS, filter.build(), tx);
   const rows: Array<Partial<Localization> & { id: number }> = [];
   for (const loc of all) {
     const row: Record<string, unknown> = { id: loc.id };
@@ -212,7 +211,9 @@ async function captureLocaleText(columns: readonly string[]): Promise<Array<Part
 // Internal
 // ============================================================================
 
-async function deleteInternal(localeId: number): Promise<void> {
+/** Deletes the locale and returns its text (captured in the same transaction), for undo. */
+async function deleteInternal(localeId: number): Promise<LocaleText> {
+  let text: LocaleText = [];
   await db.transaction(async (tx) => {
     const locale = await db.selectById<Locale>(TABLE_LOCALES, localeId, tx);
     if (!locale) throw new Error(`Locale ${localeId} not found`);
@@ -232,8 +233,9 @@ async function deleteInternal(localeId: number): Promise<void> {
       );
     }
 
-    // Drop all 24 locale form columns
+    // Capture the text before its columns go, then drop all 24 locale form columns
     const columns = localeIdToColumns(localeId);
+    text = await captureLocaleText(columns.all, tx);
     for (const col of columns.all) {
       await db.dropColumn(TABLE_LOCALIZATIONS, col, tx);
     }
@@ -246,6 +248,7 @@ async function deleteInternal(localeId: number): Promise<void> {
       await db.delete(TABLE_LOCALIZATIONS, locale.localized_name, tx);
     }
   });
+  return text;
 }
 
 /** A locale code not yet in use, to pre-fill a "new locale" form ("New Locale", "New Locale 2", ...). */
