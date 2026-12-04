@@ -32,6 +32,8 @@ import com.shortsleevestudio.gamescript.handlers.EditorHandlers
 import com.shortsleevestudio.gamescript.handlers.FileHandlers
 import com.shortsleevestudio.gamescript.handlers.HandlerContext
 import com.shortsleevestudio.gamescript.handlers.MessageMediator
+import com.intellij.openapi.components.serviceIfCreated
+import com.shortsleevestudio.gamescript.mcp.GameScriptMcpService
 import com.shortsleevestudio.gamescript.handlers.NotificationHandlers
 import com.shortsleevestudio.gamescript.handlers.GoogleSheetsHandlers
 import com.shortsleevestudio.gamescript.services.GameScriptBackendHost
@@ -228,6 +230,11 @@ class GameScriptBrowserPanel(
         // NOT the project. The file editor handles disposal when the tab is closed.
         Disposer.register(this, messageBridge)
         Disposer.register(this, databaseManager)
+
+        // Answer the project's MCP server (tool calls from Claude Code run in this webview)
+        GameScriptMcpService.getInstance(project).rpc.attach(this) { message -> messageBridge.postToUI(message) }
+        // Registered after the bridge, so it runs before the bridge is disposed (children are disposed in reverse order)
+        Disposer.register(this) { project.serviceIfCreated<GameScriptMcpService>()?.rpc?.detach(this) }
         Disposer.register(this, codeFileWatcher)
         Disposer.register(this, snapshotCommandWatcher)
     }
@@ -273,6 +280,10 @@ class GameScriptBrowserPanel(
         mediator.registerAll(googleSheetsHandlers.getHandlers())
 
         // Snapshot command watcher handler
+        mediator.register("mcp:result") { message ->
+            GameScriptMcpService.getInstance(project).rpc.handleResult(message)
+        }
+
         mediator.register("snapshot:watchFolder") { message ->
             handleSnapshotWatchFolder(message)
         }

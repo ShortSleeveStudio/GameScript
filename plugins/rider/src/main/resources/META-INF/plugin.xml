@@ -53,6 +53,15 @@
         <projectService
             serviceImplementation="com.shortsleevestudio.gamescript.settings.GameScriptSettings"/>
 
+        <!-- MCP server for Claude Code (one per project) -->
+        <postStartupActivity
+            implementation="com.shortsleevestudio.gamescript.mcp.McpStartupActivity"/>
+        <projectConfigurable
+            parentId="tools"
+            id="gamescript.settings"
+            displayName="GameScript"
+            instance="com.shortsleevestudio.gamescript.mcp.GameScriptConfigurable"/>
+
         <!-- Notification Group for balloon notifications -->
         <notificationGroup
             id="GameScript"
@@ -68,6 +77,20 @@
             text="Open GameScript Editor"
             description="Open the GameScript dialogue editor"
             icon="AllIcons.Nodes.Tag">
+            <add-to-group group-id="ToolsMenu" anchor="last"/>
+        </action>
+        <action
+            id="GameScript.CopyMcpCommand"
+            class="com.shortsleevestudio.gamescript.mcp.CopyMcpCommandAction"
+            text="Copy Claude MCP Command"
+            description="Copy the command that connects Claude Code to this project's GameScript">
+            <add-to-group group-id="ToolsMenu" anchor="last"/>
+        </action>
+        <action
+            id="GameScript.RegenerateMcpToken"
+            class="com.shortsleevestudio.gamescript.mcp.RegenerateMcpTokenAction"
+            text="Regenerate Claude MCP Token"
+            description="Replace the token Claude Code uses for this project's GameScript">
             <add-to-group group-id="ToolsMenu" anchor="last"/>
         </action>
     </actions>

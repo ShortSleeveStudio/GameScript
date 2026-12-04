@@ -141,8 +141,17 @@ tasks {
 
     // Copy UI dist into resources with "ui" subdirectory
     processResources {
+        val mcpTools = file("../../shared/dist/mcp-tools.json")
+        doFirst {
+            require(mcpTools.exists()) { "Missing ${mcpTools.path}: run `pnpm build` in shared/ first" }
+        }
         from("../../ui/dist") {
             into("ui")
+        }
+        // MCP tool definitions and instructions, written by the shared package's build
+        from(mcpTools) {
+            into("mcp")
+            rename { "tools.json" }
         }
     }
 

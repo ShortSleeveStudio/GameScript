@@ -26,7 +26,11 @@ class GameScriptSettings : PersistentStateComponent<GameScriptSettings.State> {
         var lastPostgresUser: String? = null,
         var codeOutputPath: String = "Assets/Scripts/Dialogue",
         var snapshotOutputPath: String? = null,
-        var autoExportEnabled: Boolean = true
+        var autoExportEnabled: Boolean = true,
+        /** Run the MCP server for Claude Code */
+        var mcpEnabled: Boolean = true,
+        /** MCP server port; 0 = automatic (derived from the project path) */
+        var mcpPort: Int = 0
     )
 
     private var myState = State()
