@@ -3,14 +3,13 @@ package com.shortsleevestudio.gamescript.mcp
 import com.intellij.credentialStore.CredentialAttributes
 import com.intellij.credentialStore.generateServiceName
 import com.intellij.ide.passwordSafe.PasswordSafe
-import com.intellij.ide.plugins.PluginManagerCore
+import com.intellij.ide.plugins.PluginManager
 import com.intellij.notification.NotificationGroupManager
 import com.intellij.notification.NotificationType
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.components.Service
 import com.intellij.openapi.diagnostic.Logger
-import com.intellij.openapi.extensions.PluginId
 import com.intellij.openapi.project.Project
 import com.shortsleevestudio.gamescript.actions.OpenEditorAction
 import com.shortsleevestudio.gamescript.settings.GameScriptSettings
@@ -118,7 +117,7 @@ class GameScriptMcpService(private val project: Project) : Disposable {
     }
 
     private fun pluginVersion(): String =
-        PluginManagerCore.getPlugin(PluginId.getId(PLUGIN_ID))?.version ?: "0.0.0"
+        PluginManager.getPluginByClass(javaClass)?.version ?: "0.0.0"
 
     fun notify(message: String, type: NotificationType = NotificationType.INFORMATION) {
         NotificationGroupManager.getInstance().getNotificationGroup("GameScript")
@@ -136,7 +135,6 @@ class GameScriptMcpService(private val project: Project) : Disposable {
 
     companion object {
         private val LOG = Logger.getInstance(GameScriptMcpService::class.java)
-        private const val PLUGIN_ID = "com.shortsleevestudio.gamescript"
 
         /** Automatic ports are BASE_PORT .. BASE_PORT + PORT_RANGE - 1. */
         private const val BASE_PORT = 47801

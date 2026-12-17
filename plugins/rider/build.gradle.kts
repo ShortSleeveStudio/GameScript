@@ -127,6 +127,15 @@ intellijPlatform {
         }
     }
 
+    // Check against the oldest supported build (sinceBuild) before publishing
+    pluginVerification {
+        ides {
+            create(org.jetbrains.intellij.platform.gradle.IntelliJPlatformType.Rider, "2025.1") {
+                useInstaller = false
+            }
+        }
+    }
+
     publishing {
         token = providers.environmentVariable("JETBRAINS_MARKETPLACE_TOKEN")
         channels = listOf("stable")
